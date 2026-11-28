@@ -9,9 +9,9 @@ for the PR and content workflow, and [SECURITY.md](SECURITY.md) for private vuln
   origin checks, response sanitisation, and preview indexing policy when changing how it serves docs.
 - Update the source of copied or generated content and use the sync and generation commands in the
   README. Run `pnpm run f7` when changing public text or content.
-- Use Node 24 and the pinned pnpm version. Run the checks from the contributor guide that apply to
-  the files and behaviour you changed. Leave full suites to CI and report the checks you actually
-  ran in the PR template and Attestation.
+- Use Node 24 and the pinned pnpm version. For automated contributions, use the commands in
+  [CONTRIBUTING.md](CONTRIBUTING.md) for focused local checks and run the full suites in CI.
+  Report the checks you actually ran in the PR template and Attestation.
 - Keep credentials, production configuration values, private paths, internal references, and personal
   details out of commits, PRs, review comments, and any files or output published with a change.
 
@@ -20,16 +20,16 @@ for the PR and content workflow, and [SECURITY.md](SECURITY.md) for private vuln
 Open a PR against `main` with a Conventional Commits title. Apply these review tiers to the exact
 head under review.
 
-| Tier | Changes                                                                                                                                            | Independent review before merge                                                         |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| T2   | Ordinary documentation                                                                                                                             | Self-check                                                                              |
-| T1   | Standard code and sensitive contributor instructions, including `AGENTS.md` and `CLAUDE.md`                                                        | One fresh-context cross-model review                                                    |
-| T0   | Critical changes such as authentication, grants, crypto, concurrency, data durability, migrations, secrets, or production deployment configuration | Two fresh-context cross-model reviews in parallel, one general and one security-focused |
+| Tier | Changes                                                                                                                                                 | Independent review before merge                                                         |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| T2   | Ordinary documentation                                                                                                                                  | Self-check                                                                              |
+| T1   | Standard code and sensitive contributor or CI files, including `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `REVIEW.md`, `.claude/**`, and `.github/**` | One fresh-context cross-model review                                                    |
+| T0   | Critical changes such as authentication, grants, crypto, concurrency, data durability, migrations, secrets, or production deployment configuration      | Two fresh-context cross-model reviews in parallel, one general and one security-focused |
 
 Use GPT-6.2 Sol at high effort for routine implementation and Claude Opus 5.5 at medium effort for
-independent reviews. Use high effort for production release reviews. Select the model and effort in
-the task runner and keep harness configuration free of model overrides. Cap effort at high unless
-the task justifies extra-high effort.
+independent reviews. Use high effort for production release reviews and T0 security reviews that
+warrant it. Select the model and effort in the task runner and keep harness configuration free of
+model overrides. Cap effort at high unless the task justifies extra-high effort.
 
 Squash-merge only after `ci-ok`, `gitleaks`, CodeQL, and the organisation's `pr-standards` workflow
 pass and all review threads are resolved. Keep branch protections and required checks in force.
