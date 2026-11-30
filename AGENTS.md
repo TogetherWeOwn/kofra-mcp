@@ -9,12 +9,12 @@ Ground truth for measuring, optimizing or changing infra in this repo. Read this
 
 - **Hosting/runtime:** one Cloudflare Worker (stateless MCP over Streamable HTTP via agents/mcp createMcpHandler). [`wrangler.jsonc:5`] `"name": "kofra-mcp-docs"` [`wrangler.jsonc:6`] `"main": "src/index.ts"` [`src/app.ts:5`] `import { createMcpHandler } from 'agents/mcp/server';`
 - **Databases:** none; docs are compiled into the Worker as a text module. [`wrangler.jsonc:15`] `No bindings: the documentation is compiled into the Worker.` [`wrangler.jsonc`] !`d1_databases` [`wrangler.jsonc`] !`hyperdrive`
-- **Bindings:** no KV/R2/DO/queues/services. [`wrangler.jsonc`] !`kv_namespaces` [`wrangler.jsonc`] !`r2_buckets` [`wrangler.jsonc`] !`durable_objects` [`wrangler.jsonc`] !`services`
+- **Bindings:** no KV/R2/DO/queues/services. [`wrangler.jsonc`] !`kv_namespaces` [`wrangler.jsonc`] !`r2_buckets` [`wrangler.jsonc`] !`durable_objects` [`wrangler.jsonc`] !`queues` [`wrangler.jsonc`] !`services`
 - **Content bundle:** generated/content.json is the only data, loaded as Text. [`wrangler.jsonc:14`] `"globs": ["**/generated/content.json"]`
-- **Exposure:** workers.dev preview only, no routes, no per-version previews. [`wrangler.jsonc:11`] `"workers_dev": true` [`wrangler.jsonc:12`] `"preview_urls": false`
+- **Exposure:** workers.dev preview only, no routes, no per-version previews. [`wrangler.jsonc:11`] `"workers_dev": true` [`wrangler.jsonc:12`] `"preview_urls": false` [`wrangler.jsonc`] !`"route"` [`wrangler.jsonc`] !`"routes"`
 - **Deploy path:** none; CI only does a dry-run build. [`wrangler.jsonc:4`] `there is no deploy workflow yet` [`package.json:16`] `wrangler deploy --dry-run --outdir dist` [`.github/workflows/ci.yml`] !`environment:`
 - **Environments:** none (no staging/production envs in config). [`README.md:7`] `**Status:** not deployed.` [`wrangler.jsonc`] !`"env`
-- **Costs:** request CPU only (no storage, observability off). [`wrangler.jsonc:16`] `"observability": { "enabled": false }`
+- **Costs:** Workers requests and CPU time, billed separately per the account plan (no storage, observability off). [`wrangler.jsonc:16`] `"observability": { "enabled": false }`
 
 ## Work in this repository
 
