@@ -3,6 +3,19 @@
 Read [README.md](README.md) for the documentation server layout, [CONTRIBUTING.md](CONTRIBUTING.md)
 for the PR and content workflow, and [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
+## Production facts
+
+Ground truth for measuring, optimizing or changing infra in this repo. Read this before any climb, cost/perf work or deploy change. Each fact cites the file and line on `main` it comes from; `t3-prodfacts` (server, hourly + before every climb/codepass) fails when a cited snippet no longer matches. If you change a cited config, update the fact in the same PR.
+
+- **Hosting/runtime:** one Cloudflare Worker (stateless MCP over Streamable HTTP via agents/mcp createMcpHandler). [`wrangler.jsonc:5`] `"name": "kofra-mcp-docs"` [`wrangler.jsonc:6`] `"main": "src/index.ts"` [`src/app.ts:5`] `import { createMcpHandler } from 'agents/mcp/server';`
+- **Databases:** none; docs are compiled into the Worker as a text module. [`wrangler.jsonc:15`] `No bindings: the documentation is compiled into the Worker.` [`wrangler.jsonc`] !`d1_databases` [`wrangler.jsonc`] !`hyperdrive`
+- **Bindings:** no KV/R2/DO/queues/services. [`wrangler.jsonc`] !`kv_namespaces` [`wrangler.jsonc`] !`r2_buckets` [`wrangler.jsonc`] !`durable_objects` [`wrangler.jsonc`] !`queues` [`wrangler.jsonc`] !`services`
+- **Content bundle:** generated/content.json is the only data, loaded as Text. [`wrangler.jsonc:14`] `"globs": ["**/generated/content.json"]`
+- **Exposure:** workers.dev preview only, no routes, no per-version previews. [`wrangler.jsonc:11`] `"workers_dev": true` [`wrangler.jsonc:12`] `"preview_urls": false` [`wrangler.jsonc`] !`"route"` [`wrangler.jsonc`] !`"routes"`
+- **Deploy path:** none; CI only does a dry-run build. [`wrangler.jsonc:4`] `there is no deploy workflow yet` [`package.json:16`] `wrangler deploy --dry-run --outdir dist` [`.github/workflows/ci.yml`] !`environment:`
+- **Environments:** none (no staging/production envs in config). [`README.md:7`] `**Status:** not deployed.` [`wrangler.jsonc`] !`"env`
+- **Costs:** Workers requests and CPU time, billed separately per the account plan (no storage, observability off). [`wrangler.jsonc:16`] `"observability": { "enabled": false }`
+
 ## Work in this repository
 
 - Keep the public documentation server read-only and free of account data. Preserve its browser
