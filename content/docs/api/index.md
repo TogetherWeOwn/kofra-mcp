@@ -27,6 +27,7 @@ One page per operation. Every page opens with a runnable `curl` example; set `KO
 | [`keys.create`](keys.create.md) | `POST /v1/keys` | Create an access key |
 | [`keys.update`](keys.update.md) | `PATCH /v1/keys/{key_id}` | Update an access key |
 | [`keys.revoke`](keys.revoke.md) | `DELETE /v1/keys/{key_id}` | Revoke an access key |
+| [`keys.rotate`](keys.rotate.md) | `POST /v1/keys/{key_id}/rotate` | Create a replacement access key |
 
 ## Usage
 
@@ -46,4 +47,21 @@ One page per operation. Every page opens with a runnable `curl` example; set `KO
 
 | Operation | Method and path | Summary |
 |---|---|---|
+| [`objects.list`](objects.list.md) | `GET /v1/buckets/{bucket}/objects` | List objects |
 | [`objects.presign`](objects.presign.md) | `POST /v1/objects/presign` | Create a presigned URL |
+
+## API tokens
+
+| Operation | Method and path | Summary |
+|---|---|---|
+| [`tokens.list`](tokens.list.md) | `GET /v1/tokens` | List API tokens |
+| [`tokens.create`](tokens.create.md) | `POST /v1/tokens` | Create an API token |
+| [`tokens.verify`](tokens.verify.md) | `GET /v1/tokens/verify` | Verify your API token |
+| [`tokens.revoke`](tokens.revoke.md) | `DELETE /v1/tokens/{token_id}` | Revoke an API token |
+| [`tokens.roll`](tokens.roll.md) | `POST /v1/tokens/{token_id}/roll` | Roll an API token |
+
+## Audit log
+
+| Operation | Method and path | Summary |
+|---|---|---|
+| [`audit.list`](audit.list.md) | `GET /v1/audit` | Read the audit log |

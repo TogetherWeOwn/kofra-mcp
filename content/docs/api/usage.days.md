@@ -28,7 +28,7 @@ Scopes: `usage:read`.
 | 200 | One page of days. |
 | 400 | `invalid_cursor`, `unknown_field`, `validation_failed` |
 | 401 | `token_expired`, `unauthenticated` |
-| 403 | `account_unavailable`, `insufficient_scope` |
+| 403 | `account_unavailable`, `insufficient_scope`, `ip_not_allowed`, `role_forbidden` |
 | 429 | `rate_limited` |
 | 500 | `internal_error` |
 | 503 | `service_unavailable` |
@@ -67,7 +67,9 @@ Example `200` body:
 | [`insufficient_scope`](../errors/insufficient_scope.md) | 403 | no | Token lacks a required scope |
 | [`internal_error`](../errors/internal_error.md) | 500 | no | Internal error |
 | [`invalid_cursor`](../errors/invalid_cursor.md) | 400 | no | Cursor is not valid |
+| [`ip_not_allowed`](../errors/ip_not_allowed.md) | 403 | no | Request address is not allowed for this token |
 | [`rate_limited`](../errors/rate_limited.md) | 429 | yes | Too many requests |
+| [`role_forbidden`](../errors/role_forbidden.md) | 403 | no | Your role does not allow this |
 | [`service_unavailable`](../errors/service_unavailable.md) | 503 | yes | Service is busy |
 | [`token_expired`](../errors/token_expired.md) | 401 | no | API token has expired |
 | [`unauthenticated`](../errors/unauthenticated.md) | 401 | no | Authentication required |

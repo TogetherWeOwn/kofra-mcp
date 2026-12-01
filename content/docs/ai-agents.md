@@ -1,8 +1,7 @@
 # AI agents
 
-Connect an AI client to the Kofra documentation MCP server so it can search and read these pages, the
-API reference and the error catalogue while it helps you. The server needs no login and holds no
-account data.
+Connect an AI client to Kofra MCP to search these docs, read the API reference, or manage your
+workspace with a scoped API token. Documentation is available without a token.
 
 ```sh
 claude mcp add --transport http kofra-docs https://mcp.kofra.app/docs
@@ -14,7 +13,7 @@ claude mcp add --transport http kofra-docs https://mcp.kofra.app/docs
 |---|---|
 | Endpoint | `https://mcp.kofra.app/docs` |
 | Transport | Streamable HTTP, stateless; protocol revision `2026-07-28` and 2025-era clients |
-| Login | None |
+| Login | None for docs |
 | Tools | `docs_search`, `docs_read` |
 | Resources | `kofra://docs/<slug>`, `kofra://openapi`, `kofra://errors/<code>` |
 
@@ -42,7 +41,41 @@ Both tools only read. They never change anything and never fetch other sites.
 - "What does the Kofra error `idempotency_key_reused` mean, and how do I fix it?"
 - "Which scopes does an API token need to list access keys?"
 
-## The account server
+## Workspace management
 
-A second MCP server, for managing buckets, keys and usage in your own workspace with your sign-in, comes
-later. Until then, use the API with a token.
+Create a scoped API token in the Kofra console. Set `KOFRA_API_TOKEN` in the environment that launches
+Claude Code and add this configuration to `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "kofra": {
+      "type": "http",
+      "url": "https://mcp.kofra.app/mcp",
+      "headers": { "Authorization": "Bearer ${KOFRA_API_TOKEN}" }
+    }
+  }
+}
+```
+
+Other Streamable HTTP clients can use the same endpoint and send `Authorization: Bearer <token>`
+on each request. The server forwards the token to the Kofra API, which checks its scope and restrictions.
+
+If the hosted endpoint returns `ip_not_allowed` for your token, run the stdio server from a network
+address the token permits. [Local stdio setup](https://github.com/TogetherWeOwn/kofra-mcp#connect-a-client)
+
+| Tool | Required scope | Action |
+|---|---|---|
+| `whoami` | Any valid token | Read the workspace ID, token ID, effective scopes, bucket and IP restrictions, agent flag and expiry. |
+| `buckets_list`, `bucket_get` | `buckets:read` | List buckets or read one bucket. |
+| `bucket_create` | `buckets:write` | Create an empty bucket. |
+| `bucket_delete` | `buckets:delete` | Requires `confirm: true` once the user approves. Kofra requires signed-in console confirmation to delete an empty bucket. |
+| `keys_list` | `keys:read` | List S3 access keys and their grants. |
+| `key_create`, `key_rotate` | `keys:write` | Get a link to the console to issue a scoped key and reveal its secret once. |
+| `key_revoke` | `keys:write` | Revoke an S3 key and its presigned URLs. Requires `confirm: true` once the user approves. |
+| `usage_get` | `usage:read` | Read daily peak storage, uploaded and downloaded bytes, and approximate request counts between inclusive UTC `start_date` and `end_date`. |
+
+For a paged result, supply `next_cursor` as `cursor` on the next call with the same filters. An `insufficient_scope` result means the API token needs the scope listed for the tool.
+
+Bucket deletion is empty-only. The console shows newly issued S3 secrets once, so switch clients to the
+replacement key before revoking the old one.

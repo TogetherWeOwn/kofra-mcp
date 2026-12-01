@@ -36,8 +36,8 @@ Scopes: `buckets:write`.
 | 201 | The bucket was created. |
 | 400 | `invalid_bucket_name`, `unknown_field`, `validation_failed` |
 | 401 | `token_expired`, `unauthenticated` |
-| 403 | `account_read_only`, `account_unavailable`, `insufficient_scope`, `role_forbidden` |
-| 409 | `bucket_already_exists`, `idempotency_key_in_use` |
+| 403 | `account_read_only`, `account_unavailable`, `bucket_not_allowed`, `insufficient_scope`, `ip_not_allowed`, `role_forbidden` |
+| 409 | `bucket_already_exists`, `bucket_limit_reached`, `idempotency_key_in_use` |
 | 413 | `payload_too_large` |
 | 415 | `unsupported_media_type` |
 | 422 | `idempotency_key_reused` |
@@ -63,11 +63,14 @@ Example `201` body:
 | [`account_read_only`](../errors/account_read_only.md) | 403 | no | Account is read-only |
 | [`account_unavailable`](../errors/account_unavailable.md) | 403 | no | Account is not available |
 | [`bucket_already_exists`](../errors/bucket_already_exists.md) | 409 | no | Bucket already exists |
+| [`bucket_limit_reached`](../errors/bucket_limit_reached.md) | 409 | no | Too many buckets |
+| [`bucket_not_allowed`](../errors/bucket_not_allowed.md) | 403 | no | Token is limited to other buckets |
 | [`idempotency_key_in_use`](../errors/idempotency_key_in_use.md) | 409 | yes | Same request is still running |
 | [`idempotency_key_reused`](../errors/idempotency_key_reused.md) | 422 | no | Idempotency key used with another request |
 | [`insufficient_scope`](../errors/insufficient_scope.md) | 403 | no | Token lacks a required scope |
 | [`internal_error`](../errors/internal_error.md) | 500 | no | Internal error |
 | [`invalid_bucket_name`](../errors/invalid_bucket_name.md) | 400 | no | Bucket name is not valid |
+| [`ip_not_allowed`](../errors/ip_not_allowed.md) | 403 | no | Request address is not allowed for this token |
 | [`payload_too_large`](../errors/payload_too_large.md) | 413 | no | Request body is too large |
 | [`rate_limited`](../errors/rate_limited.md) | 429 | yes | Too many requests |
 | [`role_forbidden`](../errors/role_forbidden.md) | 403 | no | Your role does not allow this |

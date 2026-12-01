@@ -31,7 +31,7 @@ Scopes: `keys:write`.
 | 204 | The key was revoked. |
 | 400 | `unknown_field`, `validation_failed` |
 | 401 | `token_expired`, `unauthenticated` |
-| 403 | `account_unavailable`, `insufficient_scope`, `role_forbidden` |
+| 403 | `account_unavailable`, `insufficient_scope`, `ip_not_allowed`, `role_forbidden` |
 | 404 | `key_not_found` |
 | 409 | `idempotency_key_in_use` |
 | 422 | `idempotency_key_reused` |
@@ -48,6 +48,7 @@ Scopes: `keys:write`.
 | [`idempotency_key_reused`](../errors/idempotency_key_reused.md) | 422 | no | Idempotency key used with another request |
 | [`insufficient_scope`](../errors/insufficient_scope.md) | 403 | no | Token lacks a required scope |
 | [`internal_error`](../errors/internal_error.md) | 500 | no | Internal error |
+| [`ip_not_allowed`](../errors/ip_not_allowed.md) | 403 | no | Request address is not allowed for this token |
 | [`key_not_found`](../errors/key_not_found.md) | 404 | no | Access key not found |
 | [`rate_limited`](../errors/rate_limited.md) | 429 | yes | Too many requests |
 | [`role_forbidden`](../errors/role_forbidden.md) | 403 | no | Your role does not allow this |

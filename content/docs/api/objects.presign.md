@@ -41,7 +41,7 @@ Scopes: `objects:read`.
 | 200 | The presigned URL. |
 | 400 | `unknown_field`, `validation_failed` |
 | 401 | `token_expired`, `unauthenticated` |
-| 403 | `account_unavailable`, `insufficient_scope`, `role_forbidden` |
+| 403 | `account_unavailable`, `bucket_not_allowed`, `insufficient_scope`, `ip_not_allowed`, `role_forbidden` |
 | 404 | `bucket_not_found` |
 | 409 | `idempotency_key_in_use` |
 | 413 | `payload_too_large` |
@@ -66,11 +66,13 @@ Example `200` body:
 | Code | Status | Retryable | Title |
 |---|---|---|---|
 | [`account_unavailable`](../errors/account_unavailable.md) | 403 | no | Account is not available |
+| [`bucket_not_allowed`](../errors/bucket_not_allowed.md) | 403 | no | Token is limited to other buckets |
 | [`bucket_not_found`](../errors/bucket_not_found.md) | 404 | no | Bucket not found |
 | [`idempotency_key_in_use`](../errors/idempotency_key_in_use.md) | 409 | yes | Same request is still running |
 | [`idempotency_key_reused`](../errors/idempotency_key_reused.md) | 422 | no | Idempotency key used with another request |
 | [`insufficient_scope`](../errors/insufficient_scope.md) | 403 | no | Token lacks a required scope |
 | [`internal_error`](../errors/internal_error.md) | 500 | no | Internal error |
+| [`ip_not_allowed`](../errors/ip_not_allowed.md) | 403 | no | Request address is not allowed for this token |
 | [`payload_too_large`](../errors/payload_too_large.md) | 413 | no | Request body is too large |
 | [`rate_limited`](../errors/rate_limited.md) | 429 | yes | Too many requests |
 | [`role_forbidden`](../errors/role_forbidden.md) | 403 | no | Your role does not allow this |

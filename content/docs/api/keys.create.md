@@ -18,7 +18,14 @@ secret was lost.
 Whoever holds a key with access to a bucket can read its objects, so
 `keys:write` is treated as data access. The grants cannot exceed the
 caller's own access: a grant on a bucket, or an access level, that the
-caller's role does not allow is refused with `role_forbidden`.
+caller's role does not allow is refused with `role_forbidden`, and a
+bucket outside the token's bucket list with `bucket_not_allowed`. A
+token limited to some client addresses cannot create keys
+(`ip_not_allowed`): access keys have no address limit yet.
+
+A key with any `read_write` grant requires confirmation in the
+console (`confirmation_required`). A key whose grants are all
+`read` needs only `keys:write`.
 
 Through the MCP tool `keys_create`, the secret is not in the tool
 result: the result links to a console page that shows it once.
@@ -54,7 +61,7 @@ Scopes: `keys:write`.
 | 201 | The key was created. The secret is shown once. |
 | 400 | `unknown_field`, `validation_failed` |
 | 401 | `token_expired`, `unauthenticated` |
-| 403 | `account_read_only`, `account_unavailable`, `insufficient_scope`, `role_forbidden` |
+| 403 | `account_read_only`, `account_unavailable`, `bucket_not_allowed`, `confirmation_required`, `insufficient_scope`, `ip_not_allowed`, `role_forbidden` |
 | 404 | `bucket_not_found` |
 | 409 | `idempotency_key_in_use`, `key_limit_reached` |
 | 413 | `payload_too_large` |
@@ -89,11 +96,14 @@ Example `201` body:
 |---|---|---|---|
 | [`account_read_only`](../errors/account_read_only.md) | 403 | no | Account is read-only |
 | [`account_unavailable`](../errors/account_unavailable.md) | 403 | no | Account is not available |
+| [`bucket_not_allowed`](../errors/bucket_not_allowed.md) | 403 | no | Token is limited to other buckets |
 | [`bucket_not_found`](../errors/bucket_not_found.md) | 404 | no | Bucket not found |
+| [`confirmation_required`](../errors/confirmation_required.md) | 403 | no | A person must confirm this in the console |
 | [`idempotency_key_in_use`](../errors/idempotency_key_in_use.md) | 409 | yes | Same request is still running |
 | [`idempotency_key_reused`](../errors/idempotency_key_reused.md) | 422 | no | Idempotency key used with another request |
 | [`insufficient_scope`](../errors/insufficient_scope.md) | 403 | no | Token lacks a required scope |
 | [`internal_error`](../errors/internal_error.md) | 500 | no | Internal error |
+| [`ip_not_allowed`](../errors/ip_not_allowed.md) | 403 | no | Request address is not allowed for this token |
 | [`key_limit_reached`](../errors/key_limit_reached.md) | 409 | no | Too many active access keys |
 | [`payload_too_large`](../errors/payload_too_large.md) | 413 | no | Request body is too large |
 | [`rate_limited`](../errors/rate_limited.md) | 429 | yes | Too many requests |

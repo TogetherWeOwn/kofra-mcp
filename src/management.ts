@@ -1,0 +1,382 @@
+import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import { z } from 'zod';
+import { Core, KofraError, type CallOptions } from '../content/sdk/core.ts';
+import { resources } from '../content/sdk/operations.ts';
+import { errorsByCode } from './content';
+import { stripControls } from './sanitize';
+
+const API_ORIGIN = 'https://api.kofra.app';
+const API_TIMEOUT_MS = 15_000;
+const MAX_API_BYTES = 2 * 1024 * 1024;
+const MAX_PAGE_SIZE = 200;
+
+export function parseToken(value: string | null | undefined): string | undefined {
+	if (value && value.length <= 512 && /^[A-Za-z0-9._~+/-]+=*$/.test(value)) return value;
+}
+
+export function bearerToken(request?: Request): string | undefined {
+	const header = request?.headers.get('Authorization');
+	return parseToken(header?.match(/^Bearer +([^ ]+)$/i)?.[1]);
+}
+
+// Keep the SDK's manual redirect mode. Workerd supports manual and follow.
+// Every upstream response, including errors, has a fixed read budget.
+const fetchApi: typeof fetch = async (input, init) => {
+	const response = await fetch(input, { ...init, cache: 'no-store' });
+	if (!response.body) return response;
+	let bytes = 0;
+	const bounded = response.body.pipeThrough(
+		new TransformStream<Uint8Array, Uint8Array>({
+			transform(chunk, controller) {
+				bytes += chunk.byteLength;
+				if (bytes > MAX_API_BYTES) throw new Error('Kofra API response exceeds the size limit');
+				controller.enqueue(chunk);
+			}
+		})
+	);
+	return new Response(bounded, { status: response.status, headers: response.headers });
+};
+
+const READ = {
+	readOnlyHint: true,
+	destructiveHint: false,
+	idempotentHint: true,
+	openWorldHint: true
+};
+const CREATE = {
+	readOnlyHint: false,
+	destructiveHint: false,
+	idempotentHint: false,
+	openWorldHint: true
+};
+const DELETE = {
+	readOnlyHint: false,
+	destructiveHint: true,
+	idempotentHint: true,
+	openWorldHint: true
+};
+
+const bucketName = z.string().regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
+const keyId = z.string().regex(/^[A-Z0-9]{16,128}$/);
+const count = z.number().int().nonnegative();
+const timestamp = z.iso.datetime({ offset: true });
+const date = z.iso.date().refine((value) => value >= '0001-01-01');
+const opaqueCursor = z
+	.string()
+	.min(1)
+	.max(2048)
+	.refine((value) => {
+		return value === stripControls(value) && !/[\n\t]/.test(value);
+	});
+const paging = z.strictObject({
+	limit: z.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
+	cursor: opaqueCursor.optional().describe('Pass next_cursor from the previous page unchanged.')
+});
+const requestKey = z
+	.string()
+	.regex(/^[!-~]{1,255}$/)
+	.optional()
+	.describe('Reuse the same idempotency key when retrying the same write.');
+
+const bucket = z.object({
+	name: bucketName,
+	created_at: timestamp,
+	stored_bytes: count,
+	object_count: count
+});
+const grant = z.object({ bucket: bucketName, access: z.enum(['read', 'read_write']) });
+// The API's JSON Schema measures Unicode code points, not UTF-16 code units.
+const keyName = z
+	.string()
+	.refine((value) => value.length <= 128 && [...value].length <= 64, 'Use at most 64 characters.');
+const key = z.object({
+	id: keyId,
+	name: keyName.transform(stripControls).nullable(),
+	grants: z.array(grant).max(32),
+	created_at: timestamp,
+	last_used_at: timestamp.nullable()
+});
+const usageDay = z.object({
+	day: date,
+	status: z.enum(['provisional', 'final', 'under_review']),
+	peak_stored_bytes: count,
+	uploaded_bytes: count,
+	downloaded_bytes: count,
+	requests_approx: count
+});
+const page = <Row extends z.ZodType>(row: Row) =>
+	z.object({
+		data: z.array(row).max(MAX_PAGE_SIZE),
+		next_cursor: opaqueCursor.nullable()
+	});
+const usagePage = page(usageDay);
+const tokenInfo = z.object({
+	id: z.string().regex(/^tok_[0-9a-z]{26}$/),
+	workspace_id: z.string().regex(/^ws_[0-9a-z]{1,64}$/),
+	scopes: z
+		.array(
+			z
+				.string()
+				.regex(/^[a-z_]+:[a-z_]+$/)
+				.max(64)
+		)
+		.max(64),
+	buckets: z.array(bucketName).max(32).nullable(),
+	allowed_ips: z
+		.array(
+			z
+				.string()
+				.min(2)
+				.max(49)
+				.regex(/^[0-9A-Fa-f:.]+(?:\/[0-9]{1,3})?$/)
+		)
+		.max(32)
+		.nullable(),
+	agent: z.boolean(),
+	expires_at: timestamp.nullable()
+});
+
+const createKeyInput = z.strictObject({
+	name: keyName.min(1).optional(),
+	grants: z
+		.array(grant.strict())
+		.min(1)
+		.max(32)
+		.refine(
+			(grants) => new Set(grants.map(({ bucket }) => bucket)).size === grants.length,
+			'List each bucket at most once.'
+		)
+});
+
+const fail = (text: string): CallToolResult => ({
+	content: [{ type: 'text', text }],
+	isError: true
+});
+const notConfirmed = () => fail('Set confirm to true only after the user approves this action.');
+
+function safeError(error: unknown): CallToolResult {
+	if (error instanceof KofraError) {
+		// Only use static catalogue data. Upstream bodies, headers, exceptions
+		// and request arguments can contain account data or credentials.
+		const entry = errorsByCode.get(error.code);
+		if (entry) return fail(`${entry.code}: ${entry.title}. ${entry.hint}`);
+		if (error.status === 401)
+			return fail('Kofra rejected this API token. Check that it is active.');
+		if (error.status === 403)
+			return fail('Kofra refused this action. Check the token scope and workspace permissions.');
+	}
+	return fail(
+		'Kofra API did not complete the request. Check the current state before retrying a write.'
+	);
+}
+
+function dayBefore(day: string): string {
+	return new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+}
+
+function callOptions(signal: AbortSignal, idempotencyKey?: string): CallOptions {
+	return { signal: AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]), idempotencyKey };
+}
+
+export function registerManagementTools(server: McpServer, token: string): void {
+	const api = resources(new Core({ token, baseUrl: API_ORIGIN, maxRetries: 0, fetch: fetchApi }));
+	const verifyToken = (options: CallOptions) => api.tokens.verify({}, options);
+
+	async function run(
+		signal: AbortSignal,
+		call: (options: CallOptions) => Promise<unknown>,
+		output: z.ZodType,
+		idempotencyKey?: string
+	): Promise<CallToolResult> {
+		try {
+			const result = output.parse(await call(callOptions(signal, idempotencyKey)));
+			const text = JSON.stringify(result);
+			if (text.includes(token)) return safeError(undefined);
+			return { content: [{ type: 'text', text }] };
+		} catch (error) {
+			return safeError(error);
+		}
+	}
+
+	async function keyHandoff(signal: AbortSignal, action: string): Promise<CallToolResult> {
+		try {
+			const info = tokenInfo.parse(await verifyToken(callOptions(signal)));
+			if (!info.scopes.includes('keys:write'))
+				return fail('insufficient_scope: This action requires keys:write.');
+			return fail(action);
+		} catch (error) {
+			return safeError(error);
+		}
+	}
+
+	server.registerTool(
+		'buckets_list',
+		{
+			description: 'List a page of buckets visible to your token. Requires buckets:read.',
+			inputSchema: paging,
+			annotations: READ
+		},
+		(args, { mcpReq }) =>
+			run(mcpReq.signal, (options) => api.buckets.list(args, options), page(bucket))
+	);
+
+	server.registerTool(
+		'bucket_get',
+		{
+			description: 'Read one bucket and its stored bytes and object count. Requires buckets:read.',
+			inputSchema: z.strictObject({ bucket: bucketName }),
+			annotations: READ
+		},
+		(args, { mcpReq }) => run(mcpReq.signal, (options) => api.buckets.get(args, options), bucket)
+	);
+
+	server.registerTool(
+		'bucket_create',
+		{
+			description: 'Create an empty bucket with the given name. Requires buckets:write.',
+			inputSchema: z.strictObject({ name: bucketName, idempotency_key: requestKey }),
+			annotations: CREATE
+		},
+		({ name, idempotency_key }, { mcpReq }) =>
+			run(
+				mcpReq.signal,
+				(options) => api.buckets.create({ body: { name } }, options),
+				bucket,
+				idempotency_key
+			)
+	);
+
+	server.registerTool(
+		'bucket_delete',
+		{
+			description:
+				'Permanently delete an empty bucket and its access grants. Requires buckets:delete, explicit user approval and signed-in console confirmation.',
+			inputSchema: z.strictObject({
+				bucket: bucketName,
+				confirm: z.boolean(),
+				idempotency_key: requestKey
+			}),
+			annotations: DELETE
+		},
+		({ bucket, confirm, idempotency_key }, { mcpReq }) => {
+			if (!confirm) return notConfirmed();
+			return run(
+				mcpReq.signal,
+				async (options) => {
+					const result = await api.buckets.delete({ bucket }, options);
+					if (result !== undefined) throw new Error('Expected an empty deletion response');
+					return { deleted: true, bucket };
+				},
+				z.strictObject({ deleted: z.literal(true), bucket: bucketName }),
+				idempotency_key
+			);
+		}
+	);
+
+	server.registerTool(
+		'keys_list',
+		{
+			description:
+				'List a page of S3 access keys and their bucket permissions. Requires keys:read.',
+			inputSchema: paging,
+			annotations: READ
+		},
+		(args, { mcpReq }) => run(mcpReq.signal, (options) => api.keys.list(args, options), page(key))
+	);
+
+	server.registerTool(
+		'key_create',
+		{
+			description:
+				'Find the console page to create a scoped S3 access key and reveal its secret once. Requires keys:write.',
+			inputSchema: createKeyInput,
+			annotations: READ
+		},
+		(_args, { mcpReq }) =>
+			keyHandoff(
+				mcpReq.signal,
+				'Create the S3 key with the requested bucket grants at https://console.kofra.app/keys/new. The console displays its secret once.'
+			)
+	);
+
+	server.registerTool(
+		'key_rotate',
+		{
+			description:
+				'Find the console page to create a replacement S3 access key with the same grants. Requires keys:write.',
+			inputSchema: z.strictObject({ key_id: keyId }),
+			annotations: READ
+		},
+		(_args, { mcpReq }) =>
+			keyHandoff(
+				mcpReq.signal,
+				'Use https://console.kofra.app/keys to look up the existing grants and create a replacement key. Revoke the old key after switching your clients.'
+			)
+	);
+
+	server.registerTool(
+		'key_revoke',
+		{
+			description:
+				'Permanently revoke an S3 access key, including its presigned URLs. Requires keys:write and explicit user approval.',
+			inputSchema: z.strictObject({
+				key_id: keyId,
+				confirm: z.boolean(),
+				idempotency_key: requestKey
+			}),
+			annotations: DELETE
+		},
+		({ key_id, confirm, idempotency_key }, { mcpReq }) => {
+			if (!confirm) return notConfirmed();
+			return run(
+				mcpReq.signal,
+				async (options) => {
+					const result = await api.keys.revoke({ key_id }, options);
+					if (result !== undefined) throw new Error('Expected an empty revocation response');
+					return { revoked: true, key_id };
+				},
+				z.strictObject({ revoked: z.literal(true), key_id: keyId }),
+				idempotency_key
+			);
+		}
+	);
+
+	server.registerTool(
+		'usage_get',
+		{
+			description:
+				'Read daily peak stored bytes, egress (downloaded bytes) and uploads for an inclusive UTC date range. Requires usage:read.',
+			inputSchema: paging.extend({ start_date: date, end_date: date }),
+			annotations: READ
+		},
+		({ start_date, end_date, limit, cursor }, { mcpReq }) => {
+			if (end_date < start_date) return fail('end_date must be on or after start_date.');
+			return run(
+				mcpReq.signal,
+				async (options) => {
+					const response = usagePage.parse(
+						await api.usage.days({ after: dayBefore(start_date), limit, cursor }, options)
+					);
+					return {
+						data: response.data.filter(({ day }) => day >= start_date && day <= end_date),
+						next_cursor: response.data.some(({ day }) => day >= end_date)
+							? null
+							: response.next_cursor
+					};
+				},
+				usagePage
+			);
+		}
+	);
+
+	server.registerTool(
+		'whoami',
+		{
+			description:
+				'Inspect the current token ID, workspace, effective scopes, bucket restrictions, IP restrictions, agent flag and expiry. Requires a valid token.',
+			inputSchema: z.strictObject({}),
+			annotations: READ
+		},
+		(_args, { mcpReq }) => run(mcpReq.signal, verifyToken, tokenInfo)
+	);
+}

@@ -12,6 +12,9 @@ Operation `keys.update`: `PATCH /v1/keys/{key_id}`.
 Renames a key, or adds or widens its grants. A grant is never narrowed
 (`read_write` to `read`) or removed: create a new key with the narrower
 access and revoke this one. Grants not listed are left as they are.
+A request that lists grants is made in the console: with an API token
+it is refused with `confirmation_required`. A rename needs no
+confirmation.
 
 Scopes: `keys:write`.
 
@@ -44,7 +47,7 @@ Scopes: `keys:write`.
 | 200 | The key as it is now. |
 | 400 | `unknown_field`, `validation_failed` |
 | 401 | `token_expired`, `unauthenticated` |
-| 403 | `account_read_only`, `account_unavailable`, `insufficient_scope`, `role_forbidden` |
+| 403 | `account_read_only`, `account_unavailable`, `bucket_not_allowed`, `confirmation_required`, `insufficient_scope`, `ip_not_allowed`, `role_forbidden` |
 | 404 | `bucket_not_found`, `key_not_found` |
 | 409 | `grant_limit_reached`, `grant_narrowing_refused`, `idempotency_key_in_use` |
 | 413 | `payload_too_large` |
@@ -81,13 +84,16 @@ Example `200` body:
 |---|---|---|---|
 | [`account_read_only`](../errors/account_read_only.md) | 403 | no | Account is read-only |
 | [`account_unavailable`](../errors/account_unavailable.md) | 403 | no | Account is not available |
+| [`bucket_not_allowed`](../errors/bucket_not_allowed.md) | 403 | no | Token is limited to other buckets |
 | [`bucket_not_found`](../errors/bucket_not_found.md) | 404 | no | Bucket not found |
+| [`confirmation_required`](../errors/confirmation_required.md) | 403 | no | A person must confirm this in the console |
 | [`grant_limit_reached`](../errors/grant_limit_reached.md) | 409 | no | Too many grants on one key |
 | [`grant_narrowing_refused`](../errors/grant_narrowing_refused.md) | 409 | no | Access can only be widened |
 | [`idempotency_key_in_use`](../errors/idempotency_key_in_use.md) | 409 | yes | Same request is still running |
 | [`idempotency_key_reused`](../errors/idempotency_key_reused.md) | 422 | no | Idempotency key used with another request |
 | [`insufficient_scope`](../errors/insufficient_scope.md) | 403 | no | Token lacks a required scope |
 | [`internal_error`](../errors/internal_error.md) | 500 | no | Internal error |
+| [`ip_not_allowed`](../errors/ip_not_allowed.md) | 403 | no | Request address is not allowed for this token |
 | [`key_not_found`](../errors/key_not_found.md) | 404 | no | Access key not found |
 | [`payload_too_large`](../errors/payload_too_large.md) | 413 | no | Request body is too large |
 | [`rate_limited`](../errors/rate_limited.md) | 429 | yes | Too many requests |

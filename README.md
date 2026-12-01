@@ -1,8 +1,8 @@
 # kofra-mcp
 
-Kofra MCP servers. Today this is the public documentation MCP server: a Cloudflare Worker that lets an AI
-client search and read the Kofra documentation, the API reference and the error catalogue, with no login. An
-account MCP server may follow later.
+Kofra MCP serves public documentation and uses a scoped Kofra API token for workspace management.
+The Cloudflare Worker serves Streamable HTTP.
+Local clients can run the same server over stdio.
 
 **Status:** not deployed.
 
@@ -14,16 +14,17 @@ an open decision.
 
 ## What the Worker serves
 
-| Path                    | What it is                                                             |
-| ----------------------- | ---------------------------------------------------------------------- |
-| `/docs`                 | MCP endpoint (Streamable HTTP, stateless, no login)                    |
-| `/docs/<slug>.md`       | One documentation page as Markdown                                     |
-| `/llms.txt`             | Markdown links to every page                                           |
-| `/.well-known/mcp.json` | MCP discovery: names the `/docs` endpoint on the origin that serves it |
-| `/robots.txt`           | `Disallow: /` (pre-launch)                                             |
-| `/`                     | A short plain-text index of the above                                  |
+| Path                    | What it is                                                      |
+| ----------------------- | --------------------------------------------------------------- |
+| `/docs`                 | Stateless MCP endpoint for public documentation                 |
+| `/mcp`                  | Stateless MCP endpoint for workspace management and docs        |
+| `/docs/<slug>.md`       | One documentation page as Markdown                              |
+| `/llms.txt`             | Markdown links to every page                                    |
+| `/.well-known/mcp.json` | MCP discovery for both endpoints on the origin that serves them |
+| `/robots.txt`           | `Disallow: /` (pre-launch)                                      |
+| `/`                     | A short plain-text index of the above                           |
 
-MCP tools, both read-only and free of account data:
+Anonymous documentation tools:
 
 - `docs_search`: ranked search (BM25) over every page; returns slugs, titles and snippets.
 - `docs_read`: one page as Markdown, by slug.
@@ -34,24 +35,50 @@ MCP resources: `kofra://docs/<slug>` (every page), `kofra://openapi` (the API co
 Browser requests must come from an exact allow-listed origin (`https://kofra.app`, `www.`, `console.` or `mcp.`
 on https, default port); local origins are accepted only when the server itself runs locally. Anything else
 gets 403, and `Access-Control-Allow-Origin` echoes the accepted origin, never `*`. Non-browser clients send no
-`Origin` and are not affected. Only successful static responses are cacheable (`public, max-age=3600`); errors
-are `no-store`. Every string the server returns is checked at build time to contain no control, escape or
-invisible characters, and tool text is sanitised again at run time.
+`Origin`. Successful static HTTP responses use `public, max-age=3600`. MCP HTTP responses and errors use
+`no-store`. Static content is checked at build time and account tool results are validated and sanitised.
+
+## Connect a client
+
+Put this remote configuration in Claude Code's `.mcp.json`. Set `KOFRA_API_TOKEN` in the environment
+that launches the client to a scoped API token from the Kofra console.
+
+```json
+{
+	"mcpServers": {
+		"kofra": {
+			"type": "http",
+			"url": "https://mcp.kofra.app/mcp",
+			"headers": { "Authorization": "Bearer ${KOFRA_API_TOKEN}" }
+		}
+	}
+}
+```
+
+For anonymous docs, use `https://mcp.kofra.app/docs` and omit `headers`. Other Streamable HTTP clients
+can use `/mcp` and send the bearer header on every MCP request. The Worker forwards it only to `api.kofra.app`.
+
+For local stdio, run `pnpm install` and `pnpm run build:stdio` from this checkout. Configure the
+client to launch `node` with `/absolute/path/to/kofra-mcp/dist/kofra-mcp.mjs` as its sole argument.
+The process reads `KOFRA_API_TOKEN` from its environment. With the variable unset it serves docs.
+
+The tool list, required scopes and console approval rules are in the [agent guide](content/docs/ai-agents.md).
 
 ## Content
 
-| Path                       | Where it comes from                                                           |
-| -------------------------- | ----------------------------------------------------------------------------- |
-| `content/openapi.json`     | Copied from kofra-api `generated/` by `tools/sync-content.mjs`                |
-| `content/errors.json`      | Same                                                                          |
-| `content/docs/errors/*.md` | Same                                                                          |
-| `content/SOURCE`           | The kofra-api commit the copies come from                                     |
-| `content/docs/*.md`        | Written here (overview, AI agents)                                            |
-| `content/docs/api/*.md`    | Generated by `tools/generate.mjs`, one page per API operation                 |
-| `generated/content.json`   | Generated: pages, search index, contract and catalogue, shipped in the Worker |
-| `discovery/`               | Generated: `llms.txt`, `robots.txt`, `.well-known/mcp.json`                   |
+| Path                       | Where it comes from                                                                |
+| -------------------------- | ---------------------------------------------------------------------------------- |
+| `content/openapi.json`     | Copied from kofra-api `generated/` by `tools/sync-content.mjs`                     |
+| `content/errors.json`      | Same                                                                               |
+| `content/docs/errors/*.md` | Same                                                                               |
+| `content/SOURCE`           | The kofra-api commit the copies come from                                          |
+| `content/sdk/*.ts`         | Unmodified TypeScript SDK source from the same commit, pending a published package |
+| `content/docs/*.md`        | Written here (overview, AI agents)                                                 |
+| `content/docs/api/*.md`    | Generated by `tools/generate.mjs`, one page per API operation                      |
+| `generated/content.json`   | Generated: pages, search index, contract and catalogue, shipped in the Worker      |
+| `discovery/`               | Generated: `llms.txt`, `robots.txt`, `.well-known/mcp.json`                        |
 
-To pick up a new contract: `node tools/sync-content.mjs <path to a kofra-api checkout>`, then commit
+To pick up a new contract and SDK, run `node tools/sync-content.mjs <path to a kofra-api checkout>`, then commit
 `content/`, `generated/` and `discovery/`. Never edit the copied or generated files by hand; `pnpm run build`
 fails when they are stale.
 
@@ -67,6 +94,7 @@ pnpm run format     # prettier --write
 pnpm run check      # wrangler types and tsc
 pnpm run test:unit  # vitest, the Worker called in-process with the MCP SDK client
 pnpm run build      # generate --check, then a wrangler dry-run bundle in dist/
+pnpm run build:stdio # bundle the Node stdio entrypoint in dist/
 pnpm run test:e2e   # wrangler dev plus the MCP SDK client over HTTP, both protocol eras
 pnpm run f7         # deny-list over every tracked file
 pnpm run f7:build   # deny-list over dist/, content/, discovery/ and generated/

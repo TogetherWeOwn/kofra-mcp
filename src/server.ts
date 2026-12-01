@@ -1,6 +1,7 @@
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { content, errorsByCode, pagesBySlug } from './content';
+import { registerManagementTools } from './management';
 import { capUtf8, stripControls } from './sanitize';
 import { search } from './search';
 
@@ -30,10 +31,9 @@ export const TEXT_UNKNOWN_SLUG =
 export const TEXT_FAILED = 'The documentation server could not complete this request.';
 const TEXT_NO_RESULTS = 'No documentation page matches this query.';
 
-const INSTRUCTIONS =
+const DOCS_INSTRUCTIONS =
 	'Kofra documentation: API conventions, a reference page per API operation and the error catalogue. ' +
-	'Use docs_search to find pages, then docs_read with a slug to read one. ' +
-	'This server needs no login, holds no account data and cannot change anything.';
+	'Use docs_search to find pages, then docs_read with a slug to read one.';
 
 // Tool descriptions are static and reviewed; nothing from a request or from
 // page content ever becomes part of one.
@@ -90,18 +90,18 @@ const failure = (text: string): CallToolResult => ({
 	isError: true
 });
 
-/** A fresh server per request: no state survives between requests. */
-export function createServer(): McpServer {
+/** A fresh server for each HTTP request or local stdio connection. */
+export function createServer(token?: string): McpServer {
 	const server = new McpServer(
 		{ name: SERVER_NAME, title: 'Kofra documentation', version: SERVER_VERSION },
 		{
-			instructions: INSTRUCTIONS,
+			instructions: token
+				? `${DOCS_INSTRUCTIONS} Management tools use your Kofra API token and its scopes.`
+				: DOCS_INSTRUCTIONS,
 			cacheHints: {
-				'tools/list': PUBLIC_HOUR,
 				'resources/list': PUBLIC_HOUR,
 				'resources/templates/list': PUBLIC_HOUR,
-				'resources/read': PUBLIC_HOUR,
-				'server/discover': PUBLIC_HOUR
+				'resources/read': PUBLIC_HOUR
 			}
 		}
 	);
@@ -175,6 +175,8 @@ export function createServer(): McpServer {
 			}
 		}
 	);
+
+	if (token) registerManagementTools(server, token);
 
 	// Resources, in a fixed order: docs pages by slug, the contract, errors by code.
 	for (const page of content.pages) {

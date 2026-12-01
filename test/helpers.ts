@@ -23,12 +23,18 @@ export function call(input: string | URL | Request, init?: RequestInit): Promise
 export type Era = 'modern' | 'legacy';
 
 /** A real SDK client whose HTTP requests go straight to the Worker's fetch. */
-export async function connect(era: Era, bodies?: string[]): Promise<Client> {
+export async function connect(
+	era: Era,
+	bodies?: string[],
+	authorization?: string,
+	route = '/docs'
+): Promise<Client> {
 	const client = new Client(
 		{ name: 'kofra-mcp-test', version: '0.0.0' },
 		era === 'modern' ? { versionNegotiation: { mode: { pin: '2026-07-28' } } } : {}
 	);
-	const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/docs`), {
+	const transport = new StreamableHTTPClientTransport(new URL(route, BASE), {
+		requestInit: authorization ? { headers: { Authorization: authorization } } : undefined,
 		fetch: async (url, init) => {
 			const res = await call(url instanceof URL ? url.href : url, init);
 			if (bodies) bodies.push(await res.clone().text());
