@@ -60,17 +60,23 @@ describe('HTTP routes', () => {
 		expect(await res.text()).toBe('User-agent: *\nDisallow: /\n');
 	});
 
-	it('serves /.well-known/mcp.json naming only the docs endpoint, on this origin', async () => {
+	it('serves /.well-known/mcp.json naming both endpoints and their auth, on this origin', async () => {
 		const res = await call('/.well-known/mcp.json');
 		expect(res.status).toBe(200);
 		expect(res.headers.get('Content-Type')).toBe('application/json; charset=utf-8');
 		const doc = (await res.json()) as { servers: Record<string, unknown>[] };
-		expect(doc.servers).toHaveLength(1);
+		expect(doc.servers).toHaveLength(2);
 		expect(doc.servers[0]).toMatchObject({
 			name: 'kofra-docs',
 			url: `${BASE}/docs`,
 			transport: 'streamable-http',
 			authentication: 'none'
+		});
+		expect(doc.servers[1]).toMatchObject({
+			name: 'kofra',
+			url: `${BASE}/mcp`,
+			transport: 'streamable-http',
+			authentication: 'bearer'
 		});
 	});
 
@@ -139,17 +145,18 @@ describe('Origin validation on the MCP endpoint', () => {
 });
 
 describe('Cache hints (2026-07-28)', () => {
-	it('marks resource reads and lists as public for one hour', async () => {
+	it('marks public resource reads and lists but leaves credential-dependent tool lists uncacheable', async () => {
 		const bodies: string[] = [];
 		const client = await connect('modern', bodies);
 		await client.readResource({ uri: 'kofra://openapi' });
+		await client.listResources();
 		await client.listTools();
 		await client.close();
-		const results = bodies
-			.filter((b) => b.trim().startsWith('{'))
-			.map((b) => JSON.parse(b).result)
-			.filter((r) => r && 'ttlMs' in r);
-		expect(results.length).toBeGreaterThanOrEqual(2);
-		for (const r of results) expect(r).toMatchObject({ ttlMs: 3600000, cacheScope: 'public' });
+		const results = bodies.filter((b) => b.trim().startsWith('{')).map((b) => JSON.parse(b).result);
+		const cacheable = results.filter((r) => r?.resources || r?.contents);
+		expect(cacheable).toHaveLength(2);
+		for (const r of cacheable) expect(r).toMatchObject({ ttlMs: 3600000, cacheScope: 'public' });
+		const toolList = results.find((r) => r?.tools);
+		expect(toolList).toMatchObject({ ttlMs: 0, cacheScope: 'private' });
 	});
 });

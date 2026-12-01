@@ -62,15 +62,30 @@ jobs:
           ZIZMOR_SHA256: bb110cc765eca9cd7efb2e284a956be5974c60027b0970f16397d86208a9957b
         run: |
           set -euo pipefail
+          download_verified() {
+            local url="$1" destination="$2" sha="$3" attempt
+            # A cached GitHub release redirect can contain an expired signed
+            # URL. Request a fresh redirect on each bounded download attempt.
+            for attempt in 1 2 3; do
+              if curl --fail --silent --show-error --location \
+                --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 \
+                --output "$destination" \
+                "${url}?download_id=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"; then
+                echo "${sha}  ${destination}" | sha256sum --check -
+                return
+              fi
+            done
+            return 1
+          }
           a="$RUNNER_TEMP/actionlint.tgz"
-          curl -sSfL --connect-timeout 10 --max-time 60 --retry 3 -o "$a" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          echo "${ACTIONLINT_SHA256}  ${a}" | sha256sum --check -
+          download_verified \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            "$a" "$ACTIONLINT_SHA256"
           tar -xzf "$a" -C "$RUNNER_TEMP" actionlint
           z="$RUNNER_TEMP/zizmor.tgz"
-          curl -sSfL --connect-timeout 10 --max-time 60 --retry 3 -o "$z" \
-            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${ZIZMOR_SHA256}  ${z}" | sha256sum --check -
+          download_verified \
+            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz" \
+            "$z" "$ZIZMOR_SHA256"
           tar -xzf "$z" -C "$RUNNER_TEMP" zizmor
       - name: actionlint
         run: '"$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes='

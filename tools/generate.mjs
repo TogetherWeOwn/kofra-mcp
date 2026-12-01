@@ -366,11 +366,18 @@ function mcpJson() {
 			{
 				name: 'kofra-docs',
 				title: 'Kofra documentation',
-				description:
-					'Search and read the Kofra API documentation, API reference and error catalogue. No login and no account data.',
+				description: 'Search and read the Kofra documentation without a login.',
 				url: `${PUBLIC_BASE}/docs`,
 				transport: 'streamable-http',
 				authentication: 'none'
+			},
+			{
+				name: 'kofra',
+				title: 'Kofra workspace management',
+				description: 'Manage your Kofra workspace with a scoped API token.',
+				url: `${PUBLIC_BASE}/mcp`,
+				transport: 'streamable-http',
+				authentication: 'bearer'
 			}
 		]
 	};

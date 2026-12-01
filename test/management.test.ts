@@ -1,0 +1,325 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { call, connect as connectHttp, type Era } from './helpers';
+
+const TOKEN = 'mock-kofra-api-token-1';
+const OTHER_TOKEN = 'mock-kofra-api-token-2';
+const AUTH = `Bearer ${TOKEN}`;
+const KEY = 'KF00000000000000';
+const DATE = '2026-11-19T10:00:00Z';
+const BUCKET = { name: 'backups', created_at: DATE, stored_bytes: 0, object_count: 0 };
+const TOKEN_INFO = {
+	id: 'tok_01jd3p5d9v1n6z8r0t2v4x6y8a',
+	workspace_id: 'ws_test',
+	scopes: ['keys:write'],
+	buckets: ['backups'],
+	allowed_ips: ['192.0.2.0/24'],
+	agent: true,
+	expires_at: DATE
+};
+
+const connect = (era: Era, authorization?: string) =>
+	connectHttp(era, undefined, authorization, '/mcp');
+
+function upstream(reply: (request: Request) => Response) {
+	const requests: Request[] = [];
+	const fetch = vi.fn(async (url, init) => {
+		const request = new Request(url, init);
+		requests.push(request);
+		return reply(request);
+	});
+	vi.stubGlobal('fetch', fetch);
+	return requests;
+}
+
+function problem(status: number, code: string) {
+	return Response.json({ status, code, detail: `Bearer ${TOKEN}` }, { status });
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) => {
+	it('requires a bearer header on each HTTP request and ignores the local token env', async () => {
+		vi.stubEnv('KOFRA_API_TOKEN', TOKEN);
+		const requests = upstream(() => new Response(null, { status: 500 }));
+		try {
+			const clients = await Promise.all([
+				connect(era),
+				connect(era, AUTH),
+				connect(era, `${AUTH}, Bearer ${OTHER_TOKEN}`),
+				connectHttp(era, undefined, AUTH)
+			]);
+			try {
+				for (const client of [clients[0], clients[2], clients[3]]) {
+					const result = await client.listTools();
+					expect(result.tools.map((tool) => tool.name)).toEqual(['docs_search', 'docs_read']);
+				}
+				const { tools } = await clients[1].listTools();
+				expect(tools.map((tool) => tool.name)).toEqual([
+					'docs_search',
+					'docs_read',
+					'buckets_list',
+					'bucket_get',
+					'bucket_create',
+					'bucket_delete',
+					'keys_list',
+					'key_create',
+					'key_rotate',
+					'key_revoke',
+					'usage_get',
+					'whoami'
+				]);
+				expect(tools.find((tool) => tool.name === 'bucket_delete')?.annotations).toMatchObject({
+					readOnlyHint: false,
+					destructiveHint: true,
+					openWorldHint: true
+				});
+				expect(tools.find((tool) => tool.name === 'bucket_create')?.annotations).toMatchObject({
+					readOnlyHint: false,
+					destructiveHint: false,
+					idempotentHint: false
+				});
+				expect(tools.find((tool) => tool.name === 'usage_get')?.annotations?.readOnlyHint).toBe(
+					true
+				);
+				expect(requests).toHaveLength(0);
+			} finally {
+				await Promise.all(clients.map((client) => client.close()));
+			}
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+});
+
+describe('management tool execution', () => {
+	it('isolates concurrent calls and sends credentials only to the API', async () => {
+		const requests = upstream((request) =>
+			request.headers.get('Authorization') === AUTH
+				? Response.json({ data: [BUCKET], next_cursor: null, token: TOKEN })
+				: problem(403, 'insufficient_scope')
+		);
+		const [allowed, denied] = await Promise.all([
+			connect('modern', AUTH),
+			connect('modern', `Bearer ${OTHER_TOKEN}`)
+		]);
+		try {
+			const [ok, error] = await Promise.all([
+				allowed.callTool({ name: 'buckets_list', arguments: { limit: 1, cursor: 'next-page' } }),
+				denied.callTool({ name: 'buckets_list', arguments: {} })
+			]);
+			expect(ok).toMatchObject({
+				content: [{ type: 'text', text: JSON.stringify({ data: [BUCKET], next_cursor: null }) }]
+			});
+			expect(error).toMatchObject({
+				isError: true,
+				content: [{ type: 'text', text: expect.stringContaining('insufficient_scope') }]
+			});
+			expect(JSON.stringify([ok, error])).not.toContain('mock-kofra-api-token-');
+			expect(requests.map((r) => r.headers.get('Authorization')).sort()).toEqual([
+				AUTH,
+				`Bearer ${OTHER_TOKEN}`
+			]);
+			const request = requests.find((r) => r.headers.get('Authorization') === AUTH);
+			expect(request?.url).toBe('https://api.kofra.app/v1/buckets?limit=1&cursor=next-page');
+			expect(request?.redirect).toBe('manual');
+			expect(request?.cache).toBe('no-store');
+		} finally {
+			await Promise.all([allowed.close(), denied.close()]);
+		}
+	});
+
+	it('gets and creates buckets, and lets the API enforce non-empty and console approval rules', async () => {
+		const requests = upstream((r) => {
+			if (r.method === 'POST') return Response.json(BUCKET, { status: 201 });
+			if (r.method === 'GET') return Response.json(BUCKET);
+			if (r.url.endsWith('/non-empty')) return problem(409, 'bucket_not_empty');
+			return problem(403, 'confirmation_required');
+		});
+		const client = await connect('legacy', AUTH);
+		const tool = (name: string, args: Record<string, unknown> = {}) =>
+			client.callTool({ name, arguments: args });
+		try {
+			const missing = await tool('bucket_delete', { bucket: 'backups' });
+			const declined = await tool('bucket_delete', { bucket: 'backups', confirm: false });
+			const unsupportedForce = await tool('bucket_delete', {
+				bucket: 'backups',
+				confirm: true,
+				force: true
+			});
+			for (const response of [missing, declined, unsupportedForce])
+				expect(response.isError).toBe(true);
+			expect(requests).toHaveLength(0);
+			const created = await tool('bucket_create', {
+				name: 'backups',
+				idempotency_key: 'create-backups'
+			});
+			const read = await tool('bucket_get', { bucket: 'backups' });
+			expect(created.content).toEqual(read.content);
+			expect(created.isError).toBeFalsy();
+			const nonempty = await tool('bucket_delete', { bucket: 'non-empty', confirm: true });
+			const gated = await tool('bucket_delete', { bucket: 'backups', confirm: true });
+			expect(JSON.stringify(nonempty)).toContain('bucket_not_empty');
+			expect(JSON.stringify(gated)).toContain('confirmation_required');
+			expect(nonempty.isError && gated.isError).toBe(true);
+			expect(requests.map(({ method, url }) => [method, new URL(url).pathname])).toEqual([
+				['POST', '/v1/buckets'],
+				['GET', '/v1/buckets/backups'],
+				['DELETE', '/v1/buckets/non-empty'],
+				['DELETE', '/v1/buckets/backups']
+			]);
+			expect(requests[0]?.headers.get('Idempotency-Key')).toBe('create-backups');
+			expect(await requests[0]?.json()).toEqual({ name: 'backups' });
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('lists and revokes keys while keeping secrets and console handoffs out of write calls', async () => {
+		const label = '🪣'.repeat(64);
+		const requests = upstream((r) => {
+			if (r.method === 'DELETE') return new Response(null, { status: 204 });
+			if (r.url.endsWith('/verify')) return Response.json({ ...TOKEN_INFO, token: TOKEN });
+			return Response.json({
+				data: [
+					{
+						id: KEY,
+						name: 'safe\u202ename',
+						grants: [{ bucket: 'backups', access: 'read' }],
+						created_at: DATE,
+						last_used_at: null,
+						secret_access_key: 's3-test-secret'
+					},
+					{
+						id: `${KEY.slice(0, -1)}C`,
+						name: label,
+						grants: [{ bucket: 'backups', access: 'read' }],
+						created_at: DATE,
+						last_used_at: null
+					}
+				],
+				next_cursor: null
+			});
+		});
+		const client = await connect('modern', AUTH);
+		const tool = (name: string, args: Record<string, unknown> = {}) =>
+			client.callTool({ name, arguments: args });
+		try {
+			const listed = await tool('keys_list');
+			expect(listed.content).toEqual([{ type: 'text', text: expect.stringContaining('safename') }]);
+			expect(JSON.stringify(listed)).toContain(label);
+			expect(JSON.stringify(listed)).not.toContain('s3-test-secret');
+			const create = await tool('key_create', {
+				name: label,
+				grants: [{ bucket: 'backups', access: 'read' }]
+			});
+			const rotate = await tool('key_rotate', { key_id: KEY });
+			const info = await tool('whoami');
+			expect(create.content).toEqual([
+				{ type: 'text', text: expect.stringContaining('https://console.kofra.app/keys/new') }
+			]);
+			expect(rotate.content).toEqual([
+				{ type: 'text', text: expect.stringContaining('https://console.kofra.app/keys') }
+			]);
+			expect(create.isError && rotate.isError).toBe(true);
+			expect(info.content).toEqual([{ type: 'text', text: JSON.stringify(TOKEN_INFO) }]);
+			expect((await tool('key_revoke', { key_id: KEY, confirm: false })).isError).toBe(true);
+			const revoked = await tool('key_revoke', { key_id: KEY, confirm: true });
+			expect(revoked.content).toEqual([
+				{ type: 'text', text: JSON.stringify({ revoked: true, key_id: KEY }) }
+			]);
+			expect(requests.map(({ method, url }) => [method, new URL(url).pathname])).toEqual([
+				['GET', '/v1/keys'],
+				['GET', '/v1/tokens/verify'],
+				['GET', '/v1/tokens/verify'],
+				['GET', '/v1/tokens/verify'],
+				['DELETE', `/v1/keys/${KEY}`]
+			]);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('converts an inclusive UTC range to the upstream cursor API and truncates it at the end date', async () => {
+		const day = {
+			status: 'final',
+			peak_stored_bytes: 909,
+			downloaded_bytes: 808,
+			uploaded_bytes: 707,
+			requests_approx: 5
+		};
+		const requests = upstream((r) => {
+			const days = new URL(r.url).searchParams.has('cursor')
+				? ['2026-11-02', '2026-11-03']
+				: ['2026-11-01'];
+			return Response.json({
+				data: days.map((date) => ({ day: date, ...day })),
+				next_cursor: 'abc'
+			});
+		});
+		const client = await connect('modern', AUTH);
+		try {
+			const range = { start_date: '2026-11-01', end_date: '2026-11-02', limit: 2 };
+			const page = await client.callTool({ name: 'usage_get', arguments: range });
+			const next = await client.callTool({
+				name: 'usage_get',
+				arguments: { ...range, cursor: 'abc' }
+			});
+			expect(page.content).toEqual([
+				{ type: 'text', text: expect.stringContaining('"next_cursor":"abc"') }
+			]);
+			expect(next.content).toEqual([
+				{ type: 'text', text: expect.stringContaining('"next_cursor":null') }
+			]);
+			expect(JSON.stringify(next)).toContain('2026-11-02');
+			expect(JSON.stringify(next)).not.toContain('2026-11-03');
+			expect(requests.map((r) => r.url)).toEqual([
+				'https://api.kofra.app/v1/usage/days?after=2026-10-31&limit=2',
+				'https://api.kofra.app/v1/usage/days?after=2026-10-31&limit=2&cursor=abc'
+			]);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('returns an empty result or the matching day for a one-day range', async () => {
+		const day = {
+			day: '2026-11-01',
+			status: 'provisional',
+			peak_stored_bytes: 10,
+			uploaded_bytes: 20,
+			downloaded_bytes: 30,
+			requests_approx: 5
+		};
+		upstream((r) =>
+			Response.json(
+				r.url.endsWith('after=2026-10-31')
+					? { data: [day], next_cursor: 'more-days' }
+					: { data: [], next_cursor: null }
+			)
+		);
+		const client = await connect('modern', AUTH);
+		try {
+			for (const [date, data] of [
+				['2026-11-01', [day]],
+				['2026-11-02', []]
+			] as const) {
+				const response = await client.callTool({
+					name: 'usage_get',
+					arguments: { start_date: date, end_date: date }
+				});
+				expect(response.content).toEqual([
+					{ type: 'text', text: JSON.stringify({ data, next_cursor: null }) }
+				]);
+			}
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('never caches MCP responses over HTTP', async () => {
+		const response = await call('/mcp', { headers: { Authorization: AUTH } });
+		expect(response.headers.get('Cache-Control')).toBe('no-store');
+		expect(response.headers.get('Vary')).toContain('Authorization');
+		await response.body?.cancel();
+	});
+});

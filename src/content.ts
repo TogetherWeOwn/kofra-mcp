@@ -1,8 +1,7 @@
 // The documentation bundle, built by tools/generate.mjs from content/ and
 // compiled into the Worker. Nothing is fetched at run time. It is imported as
-// text (a wrangler Text rule, mirrored in vitest.config.ts), so the Worker
-// ships the JSON file verbatim as its own module and parses it once at start-up.
-import raw from '../generated/content.json';
+// text in the Worker and as native JSON in the local stdio process.
+import raw from '../generated/content.json' with { type: 'json' };
 
 export interface Page {
 	slug: string;
@@ -39,7 +38,7 @@ export interface Bundle {
 	discovery: { llmsTxt: string; mcpJson: string; robotsTxt: string };
 }
 
-export const content = JSON.parse(raw as unknown as string) as Bundle;
+export const content = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Bundle;
 
 export const pagesBySlug: ReadonlyMap<string, Page> = new Map(
 	content.pages.map((p) => [p.slug, p])

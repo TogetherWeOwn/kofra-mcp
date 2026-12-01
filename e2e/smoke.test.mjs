@@ -88,12 +88,13 @@ function assertNoindex(res, what) {
 }
 
 /** A real SDK client over HTTP; every response it receives is checked for noindex. */
-async function connect(era, seen) {
+async function connect(era, seen, authorization, route = '/docs') {
 	const client = new Client(
 		{ name: 'kofra-mcp-e2e', version: '0.0.0' },
 		era === 'modern' ? { versionNegotiation: { mode: { pin: '2026-07-28' } } } : {}
 	);
-	const transport = new StreamableHTTPClientTransport(new URL(`${base}/docs`), {
+	const transport = new StreamableHTTPClientTransport(new URL(route, base), {
+		requestInit: authorization ? { headers: { Authorization: authorization } } : undefined,
 		fetch: async (url, init) => {
 			const res = await fetch(url, init);
 			seen.push(res);
@@ -127,6 +128,22 @@ for (const era of ['modern', 'legacy']) {
 				tools.map((t) => t.name),
 				['docs_search', 'docs_read']
 			);
+		});
+
+		it('lists management tools with a request bearer token', async () => {
+			const responses = [];
+			const authenticated = await connect(era, responses, 'Bearer mock-kofra-api-token', '/mcp');
+			try {
+				const { tools } = await authenticated.listTools();
+				assert.ok(tools.some(({ name }) => name === 'buckets_list'));
+				assert.ok(tools.some(({ name }) => name === 'docs_read'));
+				for (const response of responses) {
+					assertNoindex(response, 'authenticated MCP');
+					assert.equal(response.headers.get('cache-control'), 'no-store');
+				}
+			} finally {
+				await authenticated.close();
+			}
 		});
 
 		it('searches, then reads the top result', async () => {

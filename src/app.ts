@@ -4,9 +4,11 @@
 import { localhostAllowedOrigins } from '@modelcontextprotocol/server';
 import { createMcpHandler } from 'agents/mcp/server';
 import { content, pagesBySlug } from './content';
+import { bearerToken } from './management';
 import { createServer } from './server';
 
-export const MCP_ROUTE = '/docs';
+const DOCS_ROUTE = '/docs';
+const MANAGEMENT_ROUTE = '/mcp';
 
 /** Header value that keeps every response out of search indexes. */
 export const ROBOTS_HEADER_VALUE = 'noindex';
@@ -57,15 +59,22 @@ export function acceptedOrigin(request: Request, url: URL): string | null | fals
 
 // The SDK's own hostname check stays on as a second layer behind
 // acceptedOrigin(). Its CORS headers are off: they carry one fixed origin per
-// handler, while this Worker echoes the origin it accepted (see withCors).
-const mcp = createMcpHandler(createServer, {
-	route: MCP_ROUTE,
+// handler, while this Worker echoes the origin it accepted.
+const mcpOptions = {
 	allowedOriginHostnames: [
 		...localhostAllowedOrigins(),
 		...[...ALLOWED_ORIGINS].map((o) => new URL(o).hostname)
 	],
-	corsOptions: false
-});
+	corsOptions: false as const
+};
+const docsMcp = createMcpHandler(() => createServer(), { ...mcpOptions, route: DOCS_ROUTE });
+const managementMcp = createMcpHandler(
+	({ requestInfo }) => createServer(bearerToken(requestInfo)),
+	{
+		...mcpOptions,
+		route: MANAGEMENT_ROUTE
+	}
+);
 
 const CORS_HEADERS = {
 	'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
@@ -75,10 +84,10 @@ const CORS_HEADERS = {
 	'Access-Control-Max-Age': '86400'
 };
 
-/** Adds CORS headers for an accepted browser origin; Vary: Origin always. */
-function withCors(response: Response, origin: string | null): Response {
+function mcpResponse(response: Response, origin: string | null): Response {
 	const headers = new Headers(response.headers);
-	headers.append('Vary', 'Origin');
+	headers.set('Cache-Control', NO_STORE);
+	headers.append('Vary', 'Origin, Authorization');
 	if (origin !== null) {
 		headers.set('Access-Control-Allow-Origin', origin);
 		for (const [k, v] of Object.entries(CORS_HEADERS)) headers.set(k, v);
@@ -114,8 +123,9 @@ function rebase(body: string, origin: string): string {
 }
 
 const INDEX_TEXT =
-	'Kofra documentation MCP server.\n\n' +
-	'MCP endpoint (Streamable HTTP, no login): /docs\n' +
+	'Kofra MCP server.\n\n' +
+	'Documentation MCP: /docs\n' +
+	'Workspace MCP: /mcp\n' +
 	'Pages as Markdown: /llms.txt\n' +
 	'MCP discovery: /.well-known/mcp.json\n';
 
@@ -128,8 +138,8 @@ function staticRoute(request: Request, url: URL): Response | undefined {
 		res = text(rebase(content.discovery.llmsTxt, url.origin), 'text/markdown');
 	else if (path === '/.well-known/mcp.json')
 		res = text(rebase(content.discovery.mcpJson, url.origin), 'application/json');
-	else if (path.startsWith(`${MCP_ROUTE}/`) && path.endsWith('.md')) {
-		const page = pagesBySlug.get(path.slice(MCP_ROUTE.length + 1, -'.md'.length));
+	else if (path.startsWith(`${DOCS_ROUTE}/`) && path.endsWith('.md')) {
+		const page = pagesBySlug.get(path.slice(DOCS_ROUTE.length + 1, -'.md'.length));
 		res = page ? text(page.text, 'text/markdown') : notFound();
 	}
 	if (!res) return undefined;
@@ -141,15 +151,13 @@ function staticRoute(request: Request, url: URL): Response | undefined {
 
 async function route(request: Request, env: unknown, ctx: ExecutionContext): Promise<Response> {
 	const url = new URL(request.url);
-	if (url.pathname === MCP_ROUTE) {
+	if (url.pathname === DOCS_ROUTE || url.pathname === MANAGEMENT_ROUTE) {
 		const origin = acceptedOrigin(request, url);
 		if (origin === false) return text('Forbidden: Origin not allowed\n', 'text/plain', 403);
 		if (request.method === 'OPTIONS')
-			return withCors(
-				new Response(null, { status: 204, headers: { 'Cache-Control': NO_STORE } }),
-				origin
-			);
-		return withCors(await mcp(request, env, ctx), origin);
+			return mcpResponse(new Response(null, { status: 204 }), origin);
+		const mcp = url.pathname === DOCS_ROUTE ? docsMcp : managementMcp;
+		return mcpResponse(await mcp(request, env, ctx), origin);
 	}
 	return staticRoute(request, url) ?? notFound();
 }

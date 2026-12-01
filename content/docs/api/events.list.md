@@ -9,7 +9,8 @@ Operation `events.list`: `GET /v1/events`.
 
 Events for this workspace, oldest first, kept 30 days. Start without a
 cursor, then pass each `next_cursor`. At the end of the feed
-`next_cursor` is the position to poll from next, not `null`. If the
+`next_cursor` is the position to poll from next, not `null`: when no
+event follows the cursor you sent, it is that same cursor. If the
 feed was rebuilt, an old cursor answers `feed_reset`.
 
 Event types use `resource.verb_past` names, for example `key.created`,
@@ -32,7 +33,7 @@ Scopes: `events:read`.
 | 200 | One page of events. |
 | 400 | `invalid_cursor`, `unknown_field`, `validation_failed` |
 | 401 | `token_expired`, `unauthenticated` |
-| 403 | `account_unavailable`, `insufficient_scope` |
+| 403 | `account_unavailable`, `insufficient_scope`, `ip_not_allowed`, `role_forbidden` |
 | 409 | `feed_reset` |
 | 429 | `rate_limited` |
 | 500 | `internal_error` |
@@ -65,7 +66,9 @@ Example `200` body:
 | [`insufficient_scope`](../errors/insufficient_scope.md) | 403 | no | Token lacks a required scope |
 | [`internal_error`](../errors/internal_error.md) | 500 | no | Internal error |
 | [`invalid_cursor`](../errors/invalid_cursor.md) | 400 | no | Cursor is not valid |
+| [`ip_not_allowed`](../errors/ip_not_allowed.md) | 403 | no | Request address is not allowed for this token |
 | [`rate_limited`](../errors/rate_limited.md) | 429 | yes | Too many requests |
+| [`role_forbidden`](../errors/role_forbidden.md) | 403 | no | Your role does not allow this |
 | [`service_unavailable`](../errors/service_unavailable.md) | 503 | yes | Service is busy |
 | [`token_expired`](../errors/token_expired.md) | 401 | no | API token has expired |
 | [`unauthenticated`](../errors/unauthenticated.md) | 401 | no | Authentication required |
