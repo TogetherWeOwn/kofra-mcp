@@ -144,11 +144,14 @@ async function deploy(env) {
 	if (existing.length) {
 		check(existing[0].service === settings.worker, 'The hostname belongs to another Worker');
 	} else {
-		const records = await api(`/zones/${zone}/dns_records?name.exact=${settings.host}`);
-		check(
-			!records.some(({ type }) => ['A', 'AAAA', 'CNAME', 'NS'].includes(type)),
-			'An existing DNS record serves the release hostname'
-		);
+		// A wildcard record answers for every name without its own record.
+		for (const name of [settings.host, `*.${ZONE}`]) {
+			const records = await api(`/zones/${zone}/dns_records?name.exact=${name}`);
+			check(
+				!records.some(({ type }) => ['A', 'AAAA', 'CNAME', 'NS'].includes(type)),
+				'An existing DNS record serves the release hostname'
+			);
+		}
 	}
 
 	const configPath = join(BUNDLE, 'wrangler.release.json');
@@ -273,6 +276,7 @@ export async function readMcpReply(response, id) {
 	const decoder = new TextDecoder();
 	let buffer = '';
 	let bytes = 0;
+	let afterCR = false;
 	try {
 		for (;;) {
 			const { done, value } = await reader.read();
@@ -280,10 +284,11 @@ export async function readMcpReply(response, id) {
 				bytes += value.byteLength;
 				check(bytes <= MAX_SMOKE_BYTES, 'A smoke response exceeded the size limit');
 			}
-			buffer += decoder.decode(value, { stream: !done });
-			// Hold back a final CR: its LF may arrive in the next chunk.
-			const held = !done && buffer.endsWith('\r') ? '\r' : '';
-			let text = (held ? buffer.slice(0, -1) : buffer).replace(/\r\n?/g, '\n');
+			let chunk = decoder.decode(value, { stream: !done });
+			// A CR ends a line at once; an LF that follows it in the next chunk is the same break.
+			if (afterCR && chunk.startsWith('\n')) chunk = chunk.slice(1);
+			if (chunk) afterCR = chunk.endsWith('\r');
+			let text = buffer + chunk.replace(/\r\n?/g, '\n');
 			// Dispatch only events completed by a blank line.
 			let end;
 			while ((end = text.indexOf('\n\n')) >= 0) {
@@ -298,7 +303,7 @@ export async function readMcpReply(response, id) {
 				const message = JSON.parse(data);
 				if (message?.id === id) return message;
 			}
-			buffer = text + held;
+			buffer = text;
 			if (done) return null;
 		}
 	} finally {

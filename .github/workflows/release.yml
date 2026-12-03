@@ -82,6 +82,8 @@ jobs:
         with:
           name: mcp-worker-bundle
           path: release-bundle/
+          # A re-run of all jobs re-uploads the same commit's CI bundle.
+          overwrite: true
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7

@@ -231,6 +231,11 @@ describe('MCP reply reader', () => {
 		expect(reply).toEqual({ jsonrpc: '2.0', id: 4, result: {} });
 	});
 
+	it('ends an event at a final CR pair on a stream left open', async () => {
+		const reply = await readMcpReply(sse(['data: {"jsonrpc":"2.0","id":6,"result":{}}\r\r']), 6);
+		expect(reply).toEqual({ jsonrpc: '2.0', id: 6, result: {} });
+	});
+
 	it('ignores an event the stream never completes', async () => {
 		const closed = new Response('data: {"jsonrpc":"2.0","id":5,"result":{}}\n', {
 			headers: { 'Content-Type': 'text/event-stream' }
