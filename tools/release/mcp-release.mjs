@@ -1,0 +1,325 @@
+// Release steps for the protected release workflow: `deploy` uploads the
+// checked CI bundle in release-bundle/ and attaches the release hostname as a
+// Workers Custom Domain; `smoke` checks the public routes anonymously and the
+// workspace endpoint with the environment's test-fixture canary token.
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+
+const PRODUCTION_HOST = 'mcp.kofra.app';
+const TARGETS = {
+	production: { worker: 'kofra-mcp-docs', api: 'https://api.kofra.app' },
+	staging: { worker: 'kofra-mcp-docs-staging', api: 'https://api-staging.kofra.app' }
+};
+const ZONE = 'kofra.app';
+const BUNDLE = 'release-bundle';
+const DOCS_TOOLS = ['docs_search', 'docs_read'];
+const CANARY_SCOPES = ['buckets:read', 'usage:read'];
+const DAY_MS = 86_400_000;
+/** A canary token closer than this to expiry fails the release, so it is rotated in time. */
+const CANARY_MIN_LIFETIME_MS = 14 * DAY_MS;
+
+class ReleaseError extends Error {}
+
+function check(condition, message) {
+	if (!condition) throw new ReleaseError(message);
+}
+
+/** The release target, its Worker, API origin and hostname. */
+export function releaseSettings(env) {
+	const target = env.TARGET;
+	check(Object.hasOwn(TARGETS, target), 'Invalid release target');
+	const host = env.MCP_HOST ?? '';
+	check(/^[a-z0-9]+(?:-[a-z0-9]+)*\.kofra\.app$/.test(host), 'Missing or invalid MCP_HOST');
+	check(
+		(target === 'production') === (host === PRODUCTION_HOST),
+		'Only the production release serves mcp.kofra.app'
+	);
+	return { target, host, ...TARGETS[target] };
+}
+
+/** Removes JSONC comments and trailing commas outside strings. */
+export function parseJsonc(text) {
+	let out = '';
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (c === '"') {
+			const start = i;
+			for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++;
+			out += text.slice(start, i + 1);
+		} else if (c === '/' && text[i + 1] === '/') {
+			while (i < text.length && text[i] !== '\n') i++;
+			out += '\n';
+		} else if (c === '/' && text[i + 1] === '*') {
+			i = text.indexOf('*/', i + 2) + 1;
+			check(i > 0, 'Unterminated comment in wrangler.jsonc');
+		} else out += c;
+	}
+	return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
+}
+
+/** The Wrangler configuration that uploads the CI bundle unchanged. */
+export function releaseConfig(source, settings, files) {
+	const content = files.filter((name) => /^[0-9a-f]{40}-content\.json$/.test(name));
+	check(files.includes('index.js') && content.length === 1, 'The release bundle is incomplete');
+	return {
+		name: settings.worker,
+		main: 'index.js',
+		compatibility_date: source.compatibility_date,
+		compatibility_flags: source.compatibility_flags,
+		no_bundle: true,
+		find_additional_modules: true,
+		base_dir: '.',
+		rules: [{ type: 'Text', globs: ['*-content.json'], fallthrough: false }],
+		workers_dev: false,
+		preview_urls: false,
+		upload_source_maps: false,
+		vars: { KOFRA_API_ORIGIN: settings.api },
+		observability: { enabled: false }
+	};
+}
+
+async function deploy(env) {
+	const settings = releaseSettings(env);
+	const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = env;
+	check(account && token, 'Missing Cloudflare deployment credentials');
+	async function api(path, method = 'GET', body) {
+		const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
+			method,
+			redirect: 'error',
+			headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+			body: body && JSON.stringify(body),
+			signal: AbortSignal.timeout(15_000)
+		});
+		const info = await response.json();
+		if (!response.ok || !info.success) {
+			const codes = info.errors?.map(({ code }) => code).join(', ');
+			throw new ReleaseError(`Cloudflare API returned HTTP ${response.status} (codes: ${codes})`);
+		}
+		return info.result;
+	}
+
+	const files = readdirSync(BUNDLE);
+	const source = parseJsonc(readFileSync('wrangler.jsonc', 'utf8'));
+	const config = releaseConfig(source, settings, files);
+	const digest = createHash('sha256')
+		.update(readFileSync(join(BUNDLE, 'index.js')))
+		.digest('hex');
+	console.log(`Deploying ${settings.worker} (index.js sha256 ${digest}) to ${settings.host}`);
+
+	const domainsPath = `/accounts/${account}/workers/domains`;
+	const existing = (await api(`${domainsPath}?hostname=${settings.host}`)).filter(
+		(entry) => entry.hostname === settings.host
+	);
+	check(existing.length <= 1, 'Unexpected Custom Domain records');
+	const zones = await api(`/zones?name=${ZONE}&status=active&account.id=${account}`);
+	check(zones.length === 1, 'Expected one active kofra.app zone in the deployment account');
+	const zone = zones[0].id;
+	if (existing.length) {
+		check(existing[0].service === settings.worker, 'The hostname belongs to another Worker');
+	} else {
+		const records = await api(`/zones/${zone}/dns_records?name.exact=${settings.host}`);
+		check(
+			!records.some(({ type }) => ['A', 'AAAA', 'CNAME', 'NS'].includes(type)),
+			'An existing DNS record serves the release hostname'
+		);
+	}
+
+	const configPath = join(BUNDLE, 'wrangler.release.json');
+	writeFileSync(configPath, JSON.stringify(config, null, '\t'));
+	const result = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', '--config', configPath], {
+		stdio: 'inherit',
+		timeout: 180_000
+	});
+	check(result.status === 0, `Worker deploy failed (exit ${result.status ?? 'unavailable'})`);
+
+	await api(domainsPath, 'PUT', {
+		hostname: settings.host,
+		service: settings.worker,
+		zone_id: zone,
+		enabled: true,
+		previews_enabled: false
+	});
+	const attached = (await api(`${domainsPath}?hostname=${settings.host}`)).filter(
+		(entry) => entry.hostname === settings.host
+	);
+	check(
+		attached.length === 1 && attached[0].service === settings.worker,
+		'The Custom Domain readback did not name the release Worker'
+	);
+	const subdomain = await api(`/accounts/${account}/workers/scripts/${settings.worker}/subdomain`);
+	check(subdomain.enabled === false, 'The workers.dev route is still enabled');
+	console.log(`Custom Domain ${settings.host} serves ${settings.worker}; workers.dev is off.`);
+}
+
+/** A minimal Streamable HTTP MCP client: one JSON-RPC exchange per POST. */
+function mcpClient(base, route, fetch, authorization) {
+	let id = 0;
+	let session;
+	async function rpc(method, params, notify = false) {
+		const headers = {
+			'Content-Type': 'application/json',
+			Accept: 'application/json, text/event-stream',
+			'Mcp-Protocol-Version': '2025-06-18'
+		};
+		if (authorization) headers.Authorization = authorization;
+		if (session) headers['Mcp-Session-Id'] = session;
+		const message = { jsonrpc: '2.0', method, params };
+		if (!notify) message.id = ++id;
+		const response = await fetch(new URL(route, base), {
+			method: 'POST',
+			headers,
+			body: JSON.stringify(message),
+			redirect: 'manual',
+			signal: AbortSignal.timeout(20_000)
+		});
+		check(response.ok, `${route} ${method} returned HTTP ${response.status}`);
+		session = response.headers.get('Mcp-Session-Id') ?? session;
+		const text = await response.text();
+		if (notify) return undefined;
+		const body = (response.headers.get('Content-Type') ?? '').startsWith('text/event-stream')
+			? text
+					.split('\n')
+					.filter((line) => line.startsWith('data:'))
+					.map((line) => line.slice(5).trim())
+					.at(-1)
+			: text;
+		const reply = JSON.parse(body ?? 'null');
+		check(reply?.id === message.id && !reply.error, `${route} ${method} returned an error`);
+		return reply.result;
+	}
+	return {
+		async connect() {
+			const init = await rpc('initialize', {
+				protocolVersion: '2025-06-18',
+				capabilities: {},
+				clientInfo: { name: 'kofra-mcp-release-smoke', version: '1.0.0' }
+			});
+			check(init?.serverInfo, `${route} did not initialize`);
+			await rpc('notifications/initialized', {}, true);
+		},
+		async tools() {
+			return (await rpc('tools/list', {})).tools.map((tool) => tool.name);
+		},
+		async call(name, args = {}) {
+			const result = await rpc('tools/call', { name, arguments: args });
+			const text = result.content?.find((item) => item.type === 'text')?.text ?? '';
+			return { error: result.isError === true, text };
+		}
+	};
+}
+
+function sameSet(a, b) {
+	return a.length === b.length && [...a].sort().join() === [...b].sort().join();
+}
+
+export async function smoke(env, fetch = globalThis.fetch) {
+	const settings = releaseSettings(env);
+	const base = `https://${settings.host}`;
+	const get = (path, init = {}) =>
+		fetch(new URL(path, base), {
+			redirect: 'manual',
+			signal: AbortSignal.timeout(15_000),
+			...init,
+			headers: { 'Cache-Control': 'no-cache', ...init.headers }
+		});
+
+	// A new Custom Domain needs a few minutes for DNS and its certificate.
+	const deadline = Date.now() + Number(env.SMOKE_WAIT_MS ?? 480_000);
+	for (;;) {
+		try {
+			const index = await get('/');
+			if (index.status === 200 && (await index.text()).includes('Workspace MCP: /mcp')) break;
+		} catch {
+			// Not reachable yet.
+		}
+		check(Date.now() < deadline, `${settings.host} did not start serving the Worker`);
+		await delay(10_000);
+	}
+
+	const llms = await get('/llms.txt');
+	check(llms.status === 200, '/llms.txt did not return 200');
+	check(llms.headers.get('X-Robots-Tag') === 'noindex', '/llms.txt lacks the noindex header');
+	check((await llms.text()).includes(base), '/llms.txt does not name the release origin');
+	const discovery = await get('/.well-known/mcp.json');
+	check(discovery.status === 200, '/.well-known/mcp.json did not return 200');
+	JSON.parse(await discovery.text());
+	const refused = await get('/docs', {
+		method: 'POST',
+		headers: { Origin: 'https://origin.invalid', 'Content-Type': 'application/json' },
+		body: '{}'
+	});
+	check(refused.status === 403, 'A foreign browser Origin was not refused');
+	await refused.body?.cancel();
+	console.log('Public routes: index, llms.txt (noindex), discovery and Origin refusal checked.');
+
+	const docs = mcpClient(base, '/docs', fetch);
+	await docs.connect();
+	check(sameSet(await docs.tools(), DOCS_TOOLS), '/docs listed unexpected tools');
+	const search = await docs.call('docs_search', { query: 'buckets' });
+	check(!search.error && search.text.length > 0, 'docs_search failed');
+	const anonymous = mcpClient(base, '/mcp', fetch);
+	await anonymous.connect();
+	check(sameSet(await anonymous.tools(), DOCS_TOOLS), '/mcp exposed workspace tools anonymously');
+	console.log('Anonymous MCP: /docs search works; /mcp lists only the documentation tools.');
+
+	const rejected = mcpClient(base, '/mcp', fetch, 'Bearer release-smoke-invalid-token-000000');
+	await rejected.connect();
+	const unknown = await rejected.call('whoami');
+	check(unknown.error, 'An invalid bearer was accepted');
+
+	const token = env.MCP_CANARY_TOKEN ?? '';
+	const workspace = env.MCP_CANARY_WORKSPACE ?? '';
+	check(/^[A-Za-z0-9._~+/-]{24,512}$/.test(token), 'MCP_CANARY_TOKEN is missing or invalid');
+	check(/^[A-Za-z0-9_]{4,64}$/.test(workspace), 'MCP_CANARY_WORKSPACE is missing or invalid');
+	const canary = mcpClient(base, '/mcp', fetch, `Bearer ${token}`);
+	await canary.connect();
+	const tools = await canary.tools();
+	check(
+		DOCS_TOOLS.every((name) => tools.includes(name)) &&
+			['whoami', 'buckets_list', 'usage_get', 'keys_list'].every((name) => tools.includes(name)),
+		'/mcp did not list the workspace tools for the canary token'
+	);
+	const who = await canary.call('whoami');
+	check(!who.error, 'The canary token was not accepted');
+	const info = JSON.parse(who.text);
+	check(info.workspace_id === workspace, 'The canary token belongs to another workspace');
+	check(sameSet(info.scopes ?? [], CANARY_SCOPES), 'The canary token scope is not read-only');
+	const expires = Date.parse(info.expires_at ?? '');
+	check(
+		Number.isFinite(expires) && expires - Date.now() > CANARY_MIN_LIFETIME_MS,
+		'The canary token expires within 14 days; rotate it'
+	);
+	const buckets = await canary.call('buckets_list', { limit: 1 });
+	check(!buckets.error, 'The canary bucket read failed');
+	check(JSON.parse(buckets.text).data?.length === 0, 'The canary workspace is not empty');
+	const today = new Date().toISOString().slice(0, 10);
+	const usage = await canary.call('usage_get', { start_date: today, end_date: today });
+	check(!usage.error, 'The canary usage read failed');
+	const keys = await canary.call('keys_list');
+	check(keys.error, 'An out-of-scope workspace call succeeded');
+	for (const item of [who, buckets, usage, keys]) {
+		check(!item.text.includes(token), 'A tool result echoed the bearer token');
+	}
+	const days = Math.floor((expires - Date.now()) / DAY_MS);
+	console.log(
+		`Canary: whoami, bucket and usage reads succeeded on the fixture workspace; ` +
+			`out-of-scope keys call refused; invalid bearer refused; token valid ${days} more days.`
+	);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+	try {
+		const command = process.argv[2];
+		if (command === 'deploy') await deploy(process.env);
+		else if (command === 'smoke') await smoke(process.env);
+		else throw new ReleaseError('Usage: mcp-release.mjs deploy|smoke');
+	} catch (error) {
+		// Network and parser errors can quote URLs, headers or response data.
+		console.error(error instanceof ReleaseError ? error.message : 'Release step failed');
+		process.exitCode = 1;
+	}
+}

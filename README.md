@@ -4,7 +4,7 @@ Kofra MCP serves public documentation and uses a scoped Kofra API token for work
 The Cloudflare Worker serves Streamable HTTP.
 Local clients can run the same server over stdio.
 
-**Status:** not deployed.
+**Status:** released to `https://mcp.kofra.app` by the protected release workflow.
 
 **Indexing:** `X-Robots-Tag: noindex` on every response (pages, discovery files, MCP answers and errors) is
 the authoritative no-index control for the preview. `/robots.txt` also disallows everything, deliberately,
@@ -105,8 +105,29 @@ not committed.
 
 ## Deployment
 
-Not enabled from this repository: there is no deploy workflow. The Worker name is `kofra-mcp-docs`, with a
-`workers.dev` preview and no per-version preview URLs.
+Releases run from `.github/workflows/release.yml`, dispatched manually on `main`:
+
+1. `target: staging` checks that `ci`, `gitleaks` and CodeQL passed on the exact `main` commit, then deploys
+   the `worker-dist` bundle that CI built and scanned for that commit to `kofra-mcp-docs-staging`, served on
+   the staging environment's `MCP_HOST`. Workspace calls there go to the staging Kofra API.
+2. `target: production` with `staging_run` set to that successful run promotes the same bundle to
+   `kofra-mcp-docs` on `https://mcp.kofra.app`. Workspace calls go to `https://api.kofra.app`.
+
+[`tools/release/mcp-release.mjs`](tools/release/mcp-release.mjs) uploads the bundle unchanged with Wrangler,
+turns `workers.dev` and per-version preview URLs off and attaches the Custom Domain. It refuses a hostname
+that another Worker or a DNS record already serves. The smoke test then checks the public routes and
+`/docs` anonymously. It also checks that anonymous `/mcp` lists only the documentation tools and that an
+invalid bearer is refused. Finally, it runs a canary with a read-only API token (`buckets:read`,
+`usage:read`) of an empty release-smoke fixture workspace. The canary must name that workspace, read buckets
+and usage, and have an out-of-scope call refused. It fails once the token is within 14 days of expiry, so
+rotate it before then.
+
+Each GitHub environment (`staging`, `production`, deployable from `main` only) holds `CLOUDFLARE_ACCOUNT_ID`,
+a `CLOUDFLARE_API_TOKEN` limited to Workers scripts and the zone's Workers routes, `MCP_CANARY_TOKEN`,
+`MCP_CANARY_WORKSPACE`, and the `MCP_HOST` variable.
+
+To roll back, run `pnpm exec wrangler rollback` for the Worker with the environment's token, or promote the
+previous successful staging run. To switch the service off, detach the Custom Domain.
 
 ## Contributing and security
 
