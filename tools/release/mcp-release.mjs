@@ -136,11 +136,14 @@ async function deploy(env) {
 	const zone = zones[0].id;
 	// A Workers Route matching the hostname would run before the Custom Domain's Worker and
 	// see the canary bearer, so any match, wildcards included, stops the release.
-	const routes = await api(`/zones/${zone}/workers/routes`);
-	check(
-		!routes.some(({ pattern }) => routeMatchesHost(pattern, settings.host)),
-		'A Workers Route matches the release hostname'
-	);
+	const checkRoutes = async () => {
+		const routes = await api(`/zones/${zone}/workers/routes`);
+		check(
+			!routes.some(({ pattern }) => routeMatchesHost(pattern, settings.host)),
+			'A Workers Route matches the release hostname'
+		);
+	};
+	await checkRoutes();
 	if (existing.length) {
 		check(existing[0].service === settings.worker, 'The hostname belongs to another Worker');
 	} else {
@@ -207,6 +210,8 @@ async function deploy(env) {
 			attached[0].previews_enabled === false,
 		'The Custom Domain readback did not show the release Worker without previews'
 	);
+	// Again right before the smoke sends the canary bearer.
+	await checkRoutes();
 	const subdomain = await api(`/accounts/${account}/workers/scripts/${settings.worker}/subdomain`);
 	check(
 		subdomain.enabled === false && subdomain.previews_enabled === false,
