@@ -10,14 +10,18 @@ const ctx = {
 	props: {}
 } as unknown as ExecutionContext;
 
-export function call(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+export function call(
+	input: string | URL | Request,
+	init?: RequestInit,
+	env: unknown = {}
+): Promise<Response> {
 	const request = new Request(
 		typeof input === 'string' && input.startsWith('/') ? BASE + input : input,
 		init
 	);
 	// The Workers runtime always sets Host; Node's Request does not.
 	if (!request.headers.has('Host')) request.headers.set('Host', new URL(request.url).host);
-	return worker.fetch(request as Request<unknown, IncomingRequestCfProperties>, {}, ctx);
+	return worker.fetch(request as Request<unknown, IncomingRequestCfProperties>, env as never, ctx);
 }
 
 export type Era = 'modern' | 'legacy';
@@ -27,7 +31,8 @@ export async function connect(
 	era: Era,
 	bodies?: string[],
 	authorization?: string,
-	route = '/docs'
+	route = '/docs',
+	env: unknown = {}
 ): Promise<Client> {
 	const client = new Client(
 		{ name: 'kofra-mcp-test', version: '0.0.0' },
@@ -36,7 +41,7 @@ export async function connect(
 	const transport = new StreamableHTTPClientTransport(new URL(route, BASE), {
 		requestInit: authorization ? { headers: { Authorization: authorization } } : undefined,
 		fetch: async (url, init) => {
-			const res = await call(url instanceof URL ? url.href : url, init);
+			const res = await call(url instanceof URL ? url.href : url, init, env);
 			if (bodies) bodies.push(await res.clone().text());
 			return res;
 		}

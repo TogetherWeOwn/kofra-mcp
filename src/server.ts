@@ -91,7 +91,7 @@ const failure = (text: string): CallToolResult => ({
 });
 
 /** A fresh server for each HTTP request or local stdio connection. */
-export function createServer(token?: string): McpServer {
+export function createServer(token?: string, apiOrigin?: string): McpServer {
 	const server = new McpServer(
 		{ name: SERVER_NAME, title: 'Kofra documentation', version: SERVER_VERSION },
 		{
@@ -176,7 +176,7 @@ export function createServer(token?: string): McpServer {
 		}
 	);
 
-	if (token) registerManagementTools(server, token);
+	if (token) registerManagementTools(server, token, apiOrigin);
 
 	// Resources, in a fixed order: docs pages by slug, the contract, errors by code.
 	for (const page of content.pages) {

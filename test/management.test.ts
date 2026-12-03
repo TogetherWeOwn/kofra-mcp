@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { apiOrigin } from '../src/management';
 import { call, connect as connectHttp, type Era } from './helpers';
 
 const TOKEN = 'mock-kofra-api-token-1';
@@ -321,5 +322,61 @@ describe('management tool execution', () => {
 		expect(response.headers.get('Cache-Control')).toBe('no-store');
 		expect(response.headers.get('Vary')).toContain('Authorization');
 		await response.body?.cancel();
+	});
+});
+
+describe('deployment API origin', () => {
+	it('allows only the production and staging Kofra API origins', () => {
+		expect(apiOrigin({})).toBe('https://api.kofra.app');
+		expect(apiOrigin(undefined)).toBe('https://api.kofra.app');
+		expect(apiOrigin({ KOFRA_API_ORIGIN: 'https://api.kofra.app' })).toBe('https://api.kofra.app');
+		expect(apiOrigin({ KOFRA_API_ORIGIN: 'https://api-staging.kofra.app' })).toBe(
+			'https://api-staging.kofra.app'
+		);
+		for (const value of [
+			'',
+			'https://api.kofra.app/',
+			'http://api.kofra.app',
+			'https://api.kofra.app.example',
+			'https://example.com',
+			42
+		]) {
+			expect(apiOrigin({ KOFRA_API_ORIGIN: value })).toBeUndefined();
+		}
+	});
+
+	it('sends workspace calls to the staging API a deployment names', async () => {
+		const requests = upstream(() => Response.json(TOKEN_INFO));
+		const env = { KOFRA_API_ORIGIN: 'https://api-staging.kofra.app' };
+		const client = await connectHttp('modern', undefined, AUTH, '/mcp', env);
+		try {
+			await client.callTool({ name: 'whoami', arguments: {} });
+			expect(requests.map((r) => r.url)).toEqual([
+				'https://api-staging.kofra.app/v1/tokens/verify'
+			]);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('refuses the workspace endpoint when the deployment names another origin', async () => {
+		const requests = upstream(() => new Response(null, { status: 500 }));
+		const response = await call(
+			'/mcp',
+			{
+				method: 'POST',
+				headers: { Authorization: AUTH, Origin: 'https://console.kofra.app' },
+				body: '{}'
+			},
+			{ KOFRA_API_ORIGIN: 'https://example.com' }
+		);
+		expect(response.status).toBe(503);
+		// An allowed browser origin can read the refusal.
+		expect(response.headers.get('Access-Control-Allow-Origin')).toBe('https://console.kofra.app');
+		await response.body?.cancel();
+		expect(requests).toEqual([]);
+		const docs = await call('/llms.txt', undefined, { KOFRA_API_ORIGIN: 'https://example.com' });
+		expect(docs.status).toBe(200);
+		await docs.body?.cancel();
 	});
 });

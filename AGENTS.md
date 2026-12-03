@@ -11,9 +11,9 @@ Ground truth for measuring, optimizing or changing infra in this repo. Read this
 - **Databases:** none; docs are compiled into the Worker as a text module. [`wrangler.jsonc:15`] `No bindings: the documentation is compiled into the Worker.` [`wrangler.jsonc`] !`d1_databases` [`wrangler.jsonc`] !`hyperdrive`
 - **Bindings:** no KV/R2/DO/queues/services. [`wrangler.jsonc`] !`kv_namespaces` [`wrangler.jsonc`] !`r2_buckets` [`wrangler.jsonc`] !`durable_objects` [`wrangler.jsonc`] !`queues` [`wrangler.jsonc`] !`services`
 - **Content bundle:** generated/content.json is the only data, loaded as Text. [`wrangler.jsonc:14`] `"globs": ["**/generated/content.json"]`
-- **Exposure:** workers.dev preview only, no routes, no per-version previews. [`wrangler.jsonc:11`] `"workers_dev": true` [`wrangler.jsonc:12`] `"preview_urls": false` [`wrangler.jsonc`] !`"route"` [`wrangler.jsonc`] !`"routes"`
-- **Deploy path:** none; CI only does a dry-run build. [`wrangler.jsonc:4`] `there is no deploy workflow yet` [`package.json:16`] `wrangler deploy --dry-run --outdir dist` [`.github/workflows/ci.yml`] !`environment:`
-- **Environments:** none (no staging/production envs in config). [`README.md:7`] `**Status:** not deployed.` [`wrangler.jsonc`] !`"env`
+- **Exposure:** production on the Custom Domain mcp.kofra.app only; releases turn workers.dev and per-version previews off; no routes in config. [`tools/release/mcp-release.mjs:20`] `const PRODUCTION_HOST = 'mcp.kofra.app';` [`tools/release/mcp-release.mjs:89`] `workers_dev: false,` [`tools/release/mcp-release.mjs:90`] `preview_urls: false,` [`wrangler.jsonc`] !`"route"` [`wrangler.jsonc`] !`"routes"`
+- **Deploy path:** manual protected release workflow on main: staging first, then production promotes the same CI-built bundle. [`.github/workflows/release.yml:8`] `workflow_dispatch:` [`.github/workflows/release.yml:83`] `name: worker-dist` [`.github/workflows/release.yml:104`] `environment: ${{ inputs.target }}` [`package.json:16`] `wrangler deploy --dry-run --outdir dist` [`.github/workflows/ci.yml`] !`environment:`
+- **Environments:** GitHub `staging` (Worker kofra-mcp-docs-staging, staging Kofra API) and `production` (kofra-mcp-docs, api.kofra.app); none in wrangler config. [`README.md:7`] `**Status:** production target` [`tools/release/mcp-release.mjs:23`] `staging: { worker: 'kofra-mcp-docs-staging', api: 'https://api-staging.kofra.app' }` [`wrangler.jsonc`] !`"env`
 - **Costs:** Workers requests and CPU time, billed separately per the account plan (no storage, observability off). [`wrangler.jsonc:16`] `"observability": { "enabled": false }`
 
 ## Work in this repository
@@ -49,7 +49,7 @@ pass and all review threads are resolved. Keep branch protections and required c
 
 ## Production releases
 
-This repository has no deployment workflow. When a protected release workflow exists, run the
+Release with `.github/workflows/release.yml` only (see the README's Deployment section). Run the
 exact reviewed build on staging and verify its required checks and smoke tests pass. Resolve
 uncertainties that would make recovery unsafe. Before a production data or schema change, take a
 fresh backup, verify it by restoring to an isolated temporary copy, and rehearse the rollback there.

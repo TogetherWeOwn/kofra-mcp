@@ -5,3 +5,7 @@ onlyBuiltDependencies:
   - workerd
 
 engineStrict: true
+
+overrides:
+  # GHSA-37g9-w4hg-h9qr affects the version pinned by this Miniflare release.
+  'miniflare@5.20261119.0-beta>ws': 8.23.0

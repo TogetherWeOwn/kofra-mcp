@@ -1,0 +1,148 @@
+name: release
+
+# Manual, protected release of the Worker: a staging run deploys the bundle
+# that CI built and scanned for the exact main commit, then a production run
+# promotes that same staging artifact. Each run attaches its environment's
+# Custom Domain and smoke-tests the public routes and the workspace endpoint.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Deployment environment
+        type: choice
+        options: [staging, production]
+        required: true
+      staging_run:
+        description: Successful staging run to promote to production
+        type: string
+
+permissions:
+  contents: read # Check out the reviewed release script and lockfile.
+  actions: read # Verify the CI and staging runs and download their artifacts.
+
+concurrency:
+  group: mcp-release
+  cancel-in-progress: false
+
+env:
+  WRANGLER_SEND_METRICS: 'false'
+
+jobs:
+  prepare:
+    name: Prepare release artifact
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      artifact_run: ${{ steps.source.outputs.artifact_run }}
+      artifact_id: ${{ steps.source.outputs.artifact_id || steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Verify the release source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          STAGING_RUN: ${{ inputs.staging_run }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          if [[ "$TARGET" == production ]]; then
+            [[ "$STAGING_RUN" =~ ^[1-9][0-9]*$ ]]
+            gh api "$api/runs/$STAGING_RUN" |
+              jq -e --arg sha "$GITHUB_SHA" '
+                .event == "workflow_dispatch" and .head_branch == "main" and
+                .head_sha == $sha and .path == ".github/workflows/release.yml" and
+                .conclusion == "success"
+              ' >/dev/null
+            started="$(gh api "$api/runs/$STAGING_RUN/jobs" |
+              jq -er '[.jobs[] | select(.name == "Deploy staging" and .conclusion == "success")][0].started_at')"
+            # Promote by immutable ID only the one bundle that existed when staging deployed it.
+            artifact_id="$(gh api "$api/runs/$STAGING_RUN/artifacts?name=mcp-worker-bundle" |
+              jq -er --arg started "$started" '
+                [.artifacts[] | select(.expired | not)] |
+                if length == 1 and .[0].created_at <= $started then .[0].id else error("artifact") end
+              ')"
+            printf 'artifact_run=%s\nartifact_id=%s\n' "$STAGING_RUN" "$artifact_id" >> "$GITHUB_OUTPUT"
+          else
+            [[ "$TARGET" == staging && -z "$STAGING_RUN" ]]
+            exact_run="branch=main&event=push&head_sha=$GITHUB_SHA&status=success"
+            ci_run="$(gh api "$api/workflows/ci.yml/runs?$exact_run" |
+              jq -er --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha)][0].id')"
+            gh api "$api/workflows/gitleaks.yml/runs?$exact_run" |
+              jq -e --arg sha "$GITHUB_SHA" 'any(.workflow_runs[]; .head_sha == $sha)' >/dev/null
+            gh api "$api/runs?branch=main&event=dynamic&head_sha=$GITHUB_SHA&status=success" |
+              jq -e --arg sha "$GITHUB_SHA" '
+                any(.workflow_runs[]; .path == "dynamic/github-code-scanning/codeql" and .head_sha == $sha)
+              ' >/dev/null
+            printf 'ci_run=%s\nartifact_run=%s\n' "$ci_run" "$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+          fi
+      # The bundle CI built, deny-list scanned and smoke-tested for this commit.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.target == 'staging'
+        with:
+          name: worker-dist
+          path: release-bundle
+          run-id: ${{ steps.source.outputs.ci_run }}
+          github-token: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        if: inputs.target == 'staging'
+        with:
+          name: mcp-worker-bundle
+          path: release-bundle/
+          # A re-run of all jobs re-uploads the same commit's CI bundle.
+          overwrite: true
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy ${{ inputs.target }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: ${{ inputs.target }}
+    env:
+      TARGET: ${{ inputs.target }}
+      MCP_HOST: ${{ vars.MCP_HOST }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the promoted artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          merge-multiple: true
+          path: release-bundle
+          run-id: ${{ needs.prepare.outputs.artifact_run }}
+          github-token: ${{ github.token }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      # A re-run keeps its original commit; refuse it once main has moved on.
+      - name: Verify the release commit is still the main tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          [[ "$tip" == "$GITHUB_SHA" ]] || { echo "main moved past this release commit"; exit 1; }
+      - name: Deploy the checked bundle
+        id: deploy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node tools/release/mcp-release.mjs deploy
+      - name: Smoke-test the public routes and the workspace canary
+        env:
+          MCP_CANARY_TOKEN: ${{ secrets.MCP_CANARY_TOKEN }}
+          MCP_CANARY_WORKSPACE: ${{ secrets.MCP_CANARY_WORKSPACE }}
+          RELEASE_VERSION: ${{ steps.deploy.outputs.version }}
+        run: node tools/release/mcp-release.mjs smoke

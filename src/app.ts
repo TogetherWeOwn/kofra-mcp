@@ -4,7 +4,7 @@
 import { localhostAllowedOrigins } from '@modelcontextprotocol/server';
 import { createMcpHandler } from 'agents/mcp/server';
 import { content, pagesBySlug } from './content';
-import { bearerToken } from './management';
+import { apiOrigin, bearerToken } from './management';
 import { createServer } from './server';
 
 const DOCS_ROUTE = '/docs';
@@ -68,13 +68,19 @@ const mcpOptions = {
 	corsOptions: false as const
 };
 const docsMcp = createMcpHandler(() => createServer(), { ...mcpOptions, route: DOCS_ROUTE });
-const managementMcp = createMcpHandler(
-	({ requestInfo }) => createServer(bearerToken(requestInfo)),
-	{
-		...mcpOptions,
-		route: MANAGEMENT_ROUTE
+// One workspace handler per allowed Kofra API origin (production or staging).
+const managementMcp = new Map<string, ReturnType<typeof createMcpHandler>>();
+function managementHandler(api: string): ReturnType<typeof createMcpHandler> {
+	let mcp = managementMcp.get(api);
+	if (!mcp) {
+		mcp = createMcpHandler(({ requestInfo }) => createServer(bearerToken(requestInfo), api), {
+			...mcpOptions,
+			route: MANAGEMENT_ROUTE
+		});
+		managementMcp.set(api, mcp);
 	}
-);
+	return mcp;
+}
 
 const CORS_HEADERS = {
 	'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
@@ -156,19 +162,38 @@ async function route(request: Request, env: unknown, ctx: ExecutionContext): Pro
 		if (origin === false) return text('Forbidden: Origin not allowed\n', 'text/plain', 403);
 		if (request.method === 'OPTIONS')
 			return mcpResponse(new Response(null, { status: 204 }), origin);
-		const mcp = url.pathname === DOCS_ROUTE ? docsMcp : managementMcp;
+		let mcp = docsMcp;
+		if (url.pathname === MANAGEMENT_ROUTE) {
+			const api = apiOrigin(env);
+			// A deployment naming an unknown API origin serves no workspace tools.
+			if (!api) return mcpResponse(text('Service unavailable\n', 'text/plain', 503), origin);
+			mcp = managementHandler(api);
+		}
 		return mcpResponse(await mcp(request, env, ctx), origin);
 	}
 	return staticRoute(request, url) ?? notFound();
+}
+
+/** Names the deployed Worker version, so a release smoke can tell it is testing the new one. */
+export const VERSION_HEADER = 'Kofra-MCP-Version';
+
+/** The version ID from a version_metadata binding named CF_VERSION_METADATA, if any. */
+function versionId(env: unknown): string | undefined {
+	const id =
+		typeof env === 'object' && env !== null
+			? (env as { CF_VERSION_METADATA?: { id?: unknown } }).CF_VERSION_METADATA?.id
+			: undefined;
+	return typeof id === 'string' && /^[0-9a-f-]{1,64}$/.test(id) ? id : undefined;
 }
 
 /**
  * Copies a response with X-Robots-Tag set (handler responses may be
  * immutable). Error answers, including the MCP handler's, are never cached.
  */
-export function withNoindex(response: Response): Response {
+export function withNoindex(response: Response, version?: string): Response {
 	const headers = new Headers(response.headers);
 	headers.set('X-Robots-Tag', ROBOTS_HEADER_VALUE);
+	if (version) headers.set(VERSION_HEADER, version);
 	if (response.status >= 400) headers.set('Cache-Control', NO_STORE);
 	return new Response(response.body, {
 		status: response.status,
@@ -181,9 +206,9 @@ export function withNoindex(response: Response): Response {
 export const handler = {
 	async fetch(request, env, ctx): Promise<Response> {
 		try {
-			return withNoindex(await route(request, env, ctx));
+			return withNoindex(await route(request, env, ctx), versionId(env));
 		} catch {
-			return withNoindex(text('Internal error\n', 'text/plain', 500));
+			return withNoindex(text('Internal error\n', 'text/plain', 500), versionId(env));
 		}
 	}
 } satisfies ExportedHandler;

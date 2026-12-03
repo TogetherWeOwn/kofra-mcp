@@ -5,13 +5,29 @@ import { resources } from '../content/sdk/operations.ts';
 import { errorsByCode } from './content';
 import { stripControls } from './sanitize';
 
-const API_ORIGIN = 'https://api.kofra.app';
+/** The production Kofra API, used when a deployment names no other. */
+export const API_ORIGIN = 'https://api.kofra.app';
+/** Origins a deployment may name in KOFRA_API_ORIGIN: production and the staging API. */
+const API_ORIGINS: ReadonlySet<string> = new Set([API_ORIGIN, 'https://api-staging.kofra.app']);
 const API_TIMEOUT_MS = 15_000;
 const MAX_API_BYTES = 2 * 1024 * 1024;
 const MAX_PAGE_SIZE = 200;
 
 export function parseToken(value: string | null | undefined): string | undefined {
 	if (value && value.length <= 512 && /^[A-Za-z0-9._~+/-]+=*$/.test(value)) return value;
+}
+
+/**
+ * The Kofra API origin a Worker deployment names in KOFRA_API_ORIGIN:
+ * production when unset, undefined when it names any other origin.
+ */
+export function apiOrigin(env: unknown): string | undefined {
+	const value =
+		typeof env === 'object' && env !== null
+			? (env as { KOFRA_API_ORIGIN?: unknown }).KOFRA_API_ORIGIN
+			: undefined;
+	if (value === undefined) return API_ORIGIN;
+	return typeof value === 'string' && API_ORIGINS.has(value) ? value : undefined;
 }
 
 export function bearerToken(request?: Request): string | undefined {
@@ -178,8 +194,12 @@ function callOptions(signal: AbortSignal, idempotencyKey?: string): CallOptions 
 	return { signal: AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]), idempotencyKey };
 }
 
-export function registerManagementTools(server: McpServer, token: string): void {
-	const api = resources(new Core({ token, baseUrl: API_ORIGIN, maxRetries: 0, fetch: fetchApi }));
+export function registerManagementTools(
+	server: McpServer,
+	token: string,
+	origin: string = API_ORIGIN
+): void {
+	const api = resources(new Core({ token, baseUrl: origin, maxRetries: 0, fetch: fetchApi }));
 	const verifyToken = (options: CallOptions) => api.tokens.verify({}, options);
 
 	async function run(
