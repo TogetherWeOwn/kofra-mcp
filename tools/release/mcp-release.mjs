@@ -4,7 +4,15 @@
 // workspace endpoint with the environment's test-fixture canary token.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+	appendFileSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -19,6 +27,10 @@ const BUNDLE = 'release-bundle';
 const DOCS_TOOLS = ['docs_search', 'docs_read'];
 const CANARY_SCOPES = ['buckets:read', 'usage:read'];
 const DAY_MS = 86_400_000;
+/** Larger smoke answers are refused unread. */
+const MAX_SMOKE_BYTES = 1_000_000;
+const VERSION_HEADER = 'Kofra-MCP-Version';
+const VERSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** A canary token closer than this to expiry fails the release, so it is rotated in time. */
 const CANARY_MIN_LIFETIME_MS = 14 * DAY_MS;
 
@@ -78,6 +90,7 @@ export function releaseConfig(source, settings, files) {
 		preview_urls: false,
 		upload_source_maps: false,
 		vars: { KOFRA_API_ORIGIN: settings.api },
+		version_metadata: { binding: 'CF_VERSION_METADATA' },
 		observability: { enabled: false }
 	};
 }
@@ -96,7 +109,10 @@ async function deploy(env) {
 		});
 		const info = await response.json();
 		if (!response.ok || !info.success) {
-			const codes = info.errors?.map(({ code }) => code).join(', ');
+			const codes = (info.errors ?? [])
+				.map(({ code }) => code)
+				.filter((code) => Number.isSafeInteger(code))
+				.join(', ');
 			throw new ReleaseError(`Cloudflare API returned HTTP ${response.status} (codes: ${codes})`);
 		}
 		return info.result;
@@ -118,6 +134,13 @@ async function deploy(env) {
 	const zones = await api(`/zones?name=${ZONE}&status=active&account.id=${account}`);
 	check(zones.length === 1, 'Expected one active kofra.app zone in the deployment account');
 	const zone = zones[0].id;
+	// A Workers Route matching the hostname would run before the Custom Domain's Worker and
+	// see the canary bearer, so any match, wildcards included, stops the release.
+	const routes = await api(`/zones/${zone}/workers/routes`);
+	check(
+		!routes.some(({ pattern }) => routeMatchesHost(pattern, settings.host)),
+		'A Workers Route matches the release hostname'
+	);
 	if (existing.length) {
 		check(existing[0].service === settings.worker, 'The hostname belongs to another Worker');
 	} else {
@@ -130,11 +153,31 @@ async function deploy(env) {
 
 	const configPath = join(BUNDLE, 'wrangler.release.json');
 	writeFileSync(configPath, JSON.stringify(config, null, '\t'));
-	const result = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', '--config', configPath], {
-		stdio: 'inherit',
-		timeout: 180_000
-	});
+	// Wrangler's own output and debug log can quote request paths and upstream errors, so
+	// both stay off the job log and the runner's disk.
+	const logs = mkdtempSync(join(tmpdir(), 'wrangler-'));
+	let result;
+	try {
+		result = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', '--config', configPath], {
+			stdio: ['ignore', 'ignore', 'ignore'],
+			env: { ...env, WRANGLER_LOG: 'none', WRANGLER_LOG_PATH: logs },
+			timeout: 180_000
+		});
+	} finally {
+		rmSync(logs, { recursive: true, force: true });
+	}
 	check(result.status === 0, `Worker deploy failed (exit ${result.status ?? 'unavailable'})`);
+	const deployments = await api(
+		`/accounts/${account}/workers/scripts/${settings.worker}/deployments`
+	);
+	const versions = deployments.deployments?.[0]?.versions ?? [];
+	check(
+		versions.length === 1 &&
+			versions[0].percentage === 100 &&
+			VERSION_ID.test(versions[0].version_id),
+		'The active deployment is not one version at 100%'
+	);
+	const version = versions[0].version_id;
 
 	await api(domainsPath, 'PUT', {
 		hostname: settings.host,
@@ -152,7 +195,41 @@ async function deploy(env) {
 	);
 	const subdomain = await api(`/accounts/${account}/workers/scripts/${settings.worker}/subdomain`);
 	check(subdomain.enabled === false, 'The workers.dev route is still enabled');
-	console.log(`Custom Domain ${settings.host} serves ${settings.worker}; workers.dev is off.`);
+	console.log(
+		`Version ${version} of ${settings.worker} serves ${settings.host}; workers.dev is off.`
+	);
+	if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `version=${version}\n`);
+}
+
+/** Whether a Workers Route pattern (`host/path`, optional leading `*`) can match the host. */
+export function routeMatchesHost(pattern, host) {
+	const hostPart = String(pattern).split('/', 1)[0].toLowerCase();
+	if (hostPart.startsWith('*')) return host.endsWith(hostPart.slice(1));
+	return hostPart === host;
+}
+
+/** Reads at most MAX_SMOKE_BYTES of a response body as text. */
+async function readCapped(response) {
+	const declared = Number(response.headers.get('Content-Length'));
+	if (declared > MAX_SMOKE_BYTES) {
+		await response.body?.cancel();
+		throw new ReleaseError('A smoke response exceeded the size limit');
+	}
+	if (!response.body) return '';
+	const reader = response.body.getReader();
+	const chunks = [];
+	let bytes = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		bytes += value.byteLength;
+		if (bytes > MAX_SMOKE_BYTES) {
+			await reader.cancel();
+			throw new ReleaseError('A smoke response exceeded the size limit');
+		}
+		chunks.push(value);
+	}
+	return Buffer.concat(chunks).toString('utf8');
 }
 
 /** A minimal Streamable HTTP MCP client: one JSON-RPC exchange per POST. */
@@ -178,8 +255,11 @@ function mcpClient(base, route, fetch, authorization) {
 		});
 		check(response.ok, `${route} ${method} returned HTTP ${response.status}`);
 		session = response.headers.get('Mcp-Session-Id') ?? session;
-		const text = await response.text();
-		if (notify) return undefined;
+		if (notify) {
+			await response.body?.cancel();
+			return undefined;
+		}
+		const text = await readCapped(response);
 		const body = (response.headers.get('Content-Type') ?? '').startsWith('text/event-stream')
 			? text
 					.split('\n')
@@ -219,7 +299,19 @@ function sameSet(a, b) {
 export async function smoke(env, fetch = globalThis.fetch) {
 	const settings = releaseSettings(env);
 	const base = `https://${settings.host}`;
-	const get = (path, init = {}) =>
+	const version = env.RELEASE_VERSION ?? '';
+	check(VERSION_ID.test(version), 'RELEASE_VERSION is missing or invalid');
+	const fromRelease = (response) => response.headers.get(VERSION_HEADER) === version;
+	// Every answer the smoke relies on must come from the version this run deployed.
+	const edge = async (input, init) => {
+		const response = await fetch(input, init);
+		if (!fromRelease(response)) {
+			await response.body?.cancel();
+			throw new ReleaseError('A response came from another Worker version');
+		}
+		return response;
+	};
+	const request = (path, init = {}) =>
 		fetch(new URL(path, base), {
 			redirect: 'manual',
 			signal: AbortSignal.timeout(15_000),
@@ -227,12 +319,24 @@ export async function smoke(env, fetch = globalThis.fetch) {
 			headers: { 'Cache-Control': 'no-cache', ...init.headers }
 		});
 
-	// A new Custom Domain needs a few minutes for DNS and its certificate.
+	const get = async (path, init) => {
+		const response = await request(path, init);
+		if (!fromRelease(response)) {
+			await response.body?.cancel();
+			throw new ReleaseError('A response came from another Worker version');
+		}
+		return response;
+	};
+
+	// A new Custom Domain needs a few minutes for DNS and its certificate, and an earlier
+	// version can answer for a few seconds after an upload.
 	const deadline = Date.now() + Number(env.SMOKE_WAIT_MS ?? 480_000);
 	for (;;) {
 		try {
-			const index = await get('/');
-			if (index.status === 200 && (await index.text()).includes('Workspace MCP: /mcp')) break;
+			const index = await request('/');
+			const ready = index.status === 200 && fromRelease(index);
+			const text = await readCapped(index);
+			if (ready && text.includes('Workspace MCP: /mcp')) break;
 		} catch {
 			// Not reachable yet.
 		}
@@ -243,10 +347,10 @@ export async function smoke(env, fetch = globalThis.fetch) {
 	const llms = await get('/llms.txt');
 	check(llms.status === 200, '/llms.txt did not return 200');
 	check(llms.headers.get('X-Robots-Tag') === 'noindex', '/llms.txt lacks the noindex header');
-	check((await llms.text()).includes(base), '/llms.txt does not name the release origin');
+	check((await readCapped(llms)).includes(base), '/llms.txt does not name the release origin');
 	const discovery = await get('/.well-known/mcp.json');
 	check(discovery.status === 200, '/.well-known/mcp.json did not return 200');
-	JSON.parse(await discovery.text());
+	JSON.parse(await readCapped(discovery));
 	const refused = await get('/docs', {
 		method: 'POST',
 		headers: { Origin: 'https://origin.invalid', 'Content-Type': 'application/json' },
@@ -256,17 +360,17 @@ export async function smoke(env, fetch = globalThis.fetch) {
 	await refused.body?.cancel();
 	console.log('Public routes: index, llms.txt (noindex), discovery and Origin refusal checked.');
 
-	const docs = mcpClient(base, '/docs', fetch);
+	const docs = mcpClient(base, '/docs', edge);
 	await docs.connect();
 	check(sameSet(await docs.tools(), DOCS_TOOLS), '/docs listed unexpected tools');
 	const search = await docs.call('docs_search', { query: 'buckets' });
 	check(!search.error && search.text.length > 0, 'docs_search failed');
-	const anonymous = mcpClient(base, '/mcp', fetch);
+	const anonymous = mcpClient(base, '/mcp', edge);
 	await anonymous.connect();
 	check(sameSet(await anonymous.tools(), DOCS_TOOLS), '/mcp exposed workspace tools anonymously');
 	console.log('Anonymous MCP: /docs search works; /mcp lists only the documentation tools.');
 
-	const rejected = mcpClient(base, '/mcp', fetch, 'Bearer release-smoke-invalid-token-000000');
+	const rejected = mcpClient(base, '/mcp', edge, 'Bearer release-smoke-invalid-token-000000');
 	await rejected.connect();
 	const unknown = await rejected.call('whoami');
 	check(unknown.error, 'An invalid bearer was accepted');
@@ -275,7 +379,7 @@ export async function smoke(env, fetch = globalThis.fetch) {
 	const workspace = env.MCP_CANARY_WORKSPACE ?? '';
 	check(/^[A-Za-z0-9._~+/-]{24,512}$/.test(token), 'MCP_CANARY_TOKEN is missing or invalid');
 	check(/^[A-Za-z0-9_]{4,64}$/.test(workspace), 'MCP_CANARY_WORKSPACE is missing or invalid');
-	const canary = mcpClient(base, '/mcp', fetch, `Bearer ${token}`);
+	const canary = mcpClient(base, '/mcp', edge, `Bearer ${token}`);
 	await canary.connect();
 	const tools = await canary.tools();
 	check(

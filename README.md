@@ -115,7 +115,8 @@ Releases run from `.github/workflows/release.yml`, dispatched manually on `main`
 
 [`tools/release/mcp-release.mjs`](tools/release/mcp-release.mjs) uploads the bundle unchanged with Wrangler,
 turns `workers.dev` and per-version preview URLs off and attaches the Custom Domain. It refuses a hostname
-that another Worker or a DNS record already serves. The smoke test then checks the public routes and
+that another Worker, a DNS record or a matching Workers Route already serves. Every response the smoke test relies on must carry the `Kofra-MCP-Version` header of the version this run
+deployed. The smoke test then checks the public routes and
 `/docs` anonymously. It also checks that anonymous `/mcp` lists only the documentation tools and that an
 invalid bearer is refused. Finally, it runs a canary with a read-only API token (`buckets:read`,
 `usage:read`) of an empty release-smoke fixture workspace. The canary must name that workspace, read buckets
@@ -123,7 +124,7 @@ and usage, and have an out-of-scope call refused. It fails once the token is wit
 rotate it before then.
 
 Each GitHub environment (`staging`, `production`, deployable from `main` only) holds `CLOUDFLARE_ACCOUNT_ID`,
-a `CLOUDFLARE_API_TOKEN` limited to Workers scripts and the zone's Workers routes, `MCP_CANARY_TOKEN`,
+a `CLOUDFLARE_API_TOKEN` limited to Workers Scripts (account) and Zone Read, DNS Read and Workers Routes on the `kofra.app` zone, `MCP_CANARY_TOKEN`,
 `MCP_CANARY_WORKSPACE`, and the `MCP_HOST` variable.
 
 To roll back, run `pnpm exec wrangler rollback` for the Worker with the environment's token, or promote the

@@ -174,13 +174,26 @@ async function route(request: Request, env: unknown, ctx: ExecutionContext): Pro
 	return staticRoute(request, url) ?? notFound();
 }
 
+/** Names the deployed Worker version, so a release smoke can tell it is testing the new one. */
+export const VERSION_HEADER = 'Kofra-MCP-Version';
+
+/** The version ID from a version_metadata binding named CF_VERSION_METADATA, if any. */
+function versionId(env: unknown): string | undefined {
+	const id =
+		typeof env === 'object' && env !== null
+			? (env as { CF_VERSION_METADATA?: { id?: unknown } }).CF_VERSION_METADATA?.id
+			: undefined;
+	return typeof id === 'string' && /^[0-9a-f-]{1,64}$/.test(id) ? id : undefined;
+}
+
 /**
  * Copies a response with X-Robots-Tag set (handler responses may be
  * immutable). Error answers, including the MCP handler's, are never cached.
  */
-export function withNoindex(response: Response): Response {
+export function withNoindex(response: Response, version?: string): Response {
 	const headers = new Headers(response.headers);
 	headers.set('X-Robots-Tag', ROBOTS_HEADER_VALUE);
+	if (version) headers.set(VERSION_HEADER, version);
 	if (response.status >= 400) headers.set('Cache-Control', NO_STORE);
 	return new Response(response.body, {
 		status: response.status,
@@ -193,9 +206,9 @@ export function withNoindex(response: Response): Response {
 export const handler = {
 	async fetch(request, env, ctx): Promise<Response> {
 		try {
-			return withNoindex(await route(request, env, ctx));
+			return withNoindex(await route(request, env, ctx), versionId(env));
 		} catch {
-			return withNoindex(text('Internal error\n', 'text/plain', 500));
+			return withNoindex(text('Internal error\n', 'text/plain', 500), versionId(env));
 		}
 	}
 } satisfies ExportedHandler;

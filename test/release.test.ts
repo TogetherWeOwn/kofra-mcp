@@ -4,6 +4,7 @@ import {
 	parseJsonc,
 	releaseConfig,
 	releaseSettings,
+	routeMatchesHost,
 	smoke
 } from '../tools/release/mcp-release.mjs';
 import { call } from './helpers';
@@ -12,8 +13,13 @@ const HOST = 'mcp-staging.kofra.app';
 const TOKEN = 'release-canary-token-0123456789abcdef';
 const WORKSPACE = 'ws_fixture';
 const FUTURE = new Date(Date.now() + 60 * 86_400_000).toISOString();
+const VERSION = '0f6a2b4c-1d3e-4f50-8a9b-0c1d2e3f4a5b';
+let served = VERSION;
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+	vi.unstubAllGlobals();
+	served = VERSION;
+});
 
 /** The staging API as the canary sees it: a read-only token on an empty fixture. */
 function stagingApi(info: Record<string, unknown>) {
@@ -41,7 +47,8 @@ async function edge(input: string | URL | Request, init?: RequestInit) {
 	const url = new URL(input instanceof Request ? input.url : input);
 	expect(url.origin).toBe(`https://${HOST}`);
 	return call(new Request(url, init), undefined, {
-		KOFRA_API_ORIGIN: 'https://api-staging.kofra.app'
+		KOFRA_API_ORIGIN: 'https://api-staging.kofra.app',
+		CF_VERSION_METADATA: { id: served }
 	});
 }
 
@@ -50,7 +57,8 @@ const env = {
 	MCP_HOST: HOST,
 	MCP_CANARY_TOKEN: TOKEN,
 	MCP_CANARY_WORKSPACE: WORKSPACE,
-	SMOKE_WAIT_MS: '0'
+	SMOKE_WAIT_MS: '0',
+	RELEASE_VERSION: VERSION
 };
 
 const info = {
@@ -98,6 +106,7 @@ describe('release settings', () => {
 			workers_dev: false,
 			preview_urls: false,
 			vars: { KOFRA_API_ORIGIN: 'https://api-staging.kofra.app' },
+			version_metadata: { binding: 'CF_VERSION_METADATA' },
 			compatibility_date: source.compatibility_date,
 			compatibility_flags: source.compatibility_flags
 		});
@@ -125,10 +134,42 @@ describe('release smoke', () => {
 		}
 	});
 
+	it('fails while another Worker version answers', async () => {
+		stagingApi(info);
+		served = '11111111-2222-4333-8444-555555555555';
+		await expect(smoke(env, edge as typeof fetch)).rejects.toThrow('did not start serving');
+		await expect(smoke({ ...env, RELEASE_VERSION: '' }, edge as typeof fetch)).rejects.toThrow(
+			'RELEASE_VERSION'
+		);
+	});
+
 	it('requires the canary settings', async () => {
 		stagingApi(info);
 		await expect(smoke({ ...env, MCP_CANARY_TOKEN: '' }, edge as typeof fetch)).rejects.toThrow(
 			'MCP_CANARY_TOKEN'
 		);
+	});
+});
+
+describe('route guard', () => {
+	it('treats exact and wildcard routes on the hostname as conflicts', () => {
+		for (const pattern of [
+			'mcp.kofra.app/*',
+			'mcp.kofra.app/mcp',
+			'*.kofra.app/*',
+			'*kofra.app/*',
+			'*mcp.kofra.app/*',
+			'MCP.kofra.app/*'
+		]) {
+			expect(routeMatchesHost(pattern, 'mcp.kofra.app')).toBe(true);
+		}
+		for (const pattern of [
+			'kofra.app/*',
+			'api.kofra.app/*',
+			'www.kofra.app/mcp',
+			'*.example.com/*'
+		]) {
+			expect(routeMatchesHost(pattern, 'mcp.kofra.app')).toBe(false);
+		}
 	});
 });
