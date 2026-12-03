@@ -4,6 +4,7 @@ import {
 	parseJsonc,
 	releaseConfig,
 	releaseSettings,
+	readMcpReply,
 	routeMatchesHost,
 	smoke
 } from '../tools/release/mcp-release.mjs';
@@ -65,8 +66,8 @@ const info = {
 	id: 'tok_01jd3p5d9v1n6z8r0t2v4x6y8a',
 	workspace_id: WORKSPACE,
 	scopes: ['usage:read', 'buckets:read'],
-	buckets: [],
-	allowed_ips: [],
+	buckets: null,
+	allowed_ips: null,
 	agent: false,
 	expires_at: FUTURE
 };
@@ -143,6 +144,28 @@ describe('release smoke', () => {
 		);
 	});
 
+	it('fails when the refusals come from an outage rather than auth or scope', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string | URL, init?: RequestInit) => {
+				const request = new Request(url, init);
+				const path = new URL(request.url).pathname;
+				if (request.headers.get('Authorization') !== `Bearer ${TOKEN}`)
+					return Response.json({ code: 'service_unavailable' }, { status: 503 });
+				if (path === '/v1/tokens/verify') return Response.json(info);
+				if (path === '/v1/buckets') return Response.json({ data: [], next_cursor: null });
+				if (path === '/v1/usage/days') return Response.json({ data: [], next_cursor: null });
+				return Response.json({ code: 'service_unavailable' }, { status: 503 });
+			})
+		);
+		await expect(smoke(env, edge as typeof fetch)).rejects.toThrow('unauthenticated');
+	});
+
+	it('fails for a bucket-restricted token', async () => {
+		stagingApi({ ...info, buckets: ['other'] });
+		await expect(smoke(env, edge as typeof fetch)).rejects.toThrow('restricted');
+	});
+
 	it('requires the canary settings', async () => {
 		stagingApi(info);
 		await expect(smoke({ ...env, MCP_CANARY_TOKEN: '' }, edge as typeof fetch)).rejects.toThrow(
@@ -171,5 +194,37 @@ describe('route guard', () => {
 		]) {
 			expect(routeMatchesHost(pattern, 'mcp.kofra.app')).toBe(false);
 		}
+	});
+});
+
+describe('MCP reply reader', () => {
+	const sse = (chunks: string[]) =>
+		new Response(
+			new ReadableStream({
+				start(controller) {
+					for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+					// Left open: the reader must stop at the matching reply.
+				}
+			}),
+			{ headers: { 'Content-Type': 'text/event-stream' } }
+		);
+
+	it('joins multi-line data fields and stops at the matching id on an open stream', async () => {
+		const reply = await readMcpReply(
+			sse([
+				'event: message\r\ndata: {"jsonrpc":"2.0","method":"notifications/progress"}\r\n\r\n',
+				'data: {"jsonrpc":"2.0",\ndata: "id":3,"result":{"ok":true}}\n\n'
+			]),
+			3
+		);
+		expect(reply).toEqual({ jsonrpc: '2.0', id: 3, result: { ok: true } });
+	});
+
+	it('reads a JSON reply', async () => {
+		expect(await readMcpReply(Response.json({ jsonrpc: '2.0', id: 1, result: {} }), 1)).toEqual({
+			jsonrpc: '2.0',
+			id: 1,
+			result: {}
+		});
 	});
 });

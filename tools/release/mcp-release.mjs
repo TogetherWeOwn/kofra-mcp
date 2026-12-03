@@ -190,11 +190,17 @@ async function deploy(env) {
 		(entry) => entry.hostname === settings.host
 	);
 	check(
-		attached.length === 1 && attached[0].service === settings.worker,
-		'The Custom Domain readback did not name the release Worker'
+		attached.length === 1 &&
+			attached[0].service === settings.worker &&
+			attached[0].enabled !== false &&
+			attached[0].previews_enabled !== true,
+		'The Custom Domain readback did not show the release Worker without previews'
 	);
 	const subdomain = await api(`/accounts/${account}/workers/scripts/${settings.worker}/subdomain`);
-	check(subdomain.enabled === false, 'The workers.dev route is still enabled');
+	check(
+		subdomain.enabled === false && subdomain.previews_enabled !== true,
+		'The workers.dev route or its previews are still enabled'
+	);
 	console.log(
 		`Version ${version} of ${settings.worker} serves ${settings.host}; workers.dev is off.`
 	);
@@ -232,6 +238,49 @@ async function readCapped(response) {
 	return Buffer.concat(chunks).toString('utf8');
 }
 
+/**
+ * Reads the JSON-RPC response with the given id from a JSON or SSE answer. SSE events are
+ * parsed as they arrive (data lines joined), so a stream left open after the reply is fine.
+ */
+export async function readMcpReply(response, id) {
+	if (!(response.headers.get('Content-Type') ?? '').startsWith('text/event-stream')) {
+		return JSON.parse((await readCapped(response)) || 'null');
+	}
+	check(response.body, 'An SSE answer had no body');
+	const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+	let buffer = '';
+	let bytes = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (value) {
+				bytes += value.length;
+				check(bytes <= MAX_SMOKE_BYTES, 'A smoke response exceeded the size limit');
+				buffer += value.replace(/\r\n?/g, '\n');
+			}
+			let end;
+			while (
+				(end = buffer.indexOf('\n\n')) >= 0 ||
+				(done && buffer.trim() && (end = buffer.length))
+			) {
+				const event = buffer.slice(0, end);
+				buffer = buffer.slice(end + 2);
+				const data = event
+					.split('\n')
+					.filter((line) => line.startsWith('data:'))
+					.map((line) => line.slice(line.startsWith('data: ') ? 6 : 5))
+					.join('\n');
+				if (!data) continue;
+				const message = JSON.parse(data);
+				if (message?.id === id) return message;
+			}
+			if (done) return null;
+		}
+	} finally {
+		await reader.cancel().catch(() => {});
+	}
+}
+
 /** A minimal Streamable HTTP MCP client: one JSON-RPC exchange per POST. */
 function mcpClient(base, route, fetch, authorization) {
 	let id = 0;
@@ -259,15 +308,7 @@ function mcpClient(base, route, fetch, authorization) {
 			await response.body?.cancel();
 			return undefined;
 		}
-		const text = await readCapped(response);
-		const body = (response.headers.get('Content-Type') ?? '').startsWith('text/event-stream')
-			? text
-					.split('\n')
-					.filter((line) => line.startsWith('data:'))
-					.map((line) => line.slice(5).trim())
-					.at(-1)
-			: text;
-		const reply = JSON.parse(body ?? 'null');
+		const reply = await readMcpReply(response, message.id);
 		check(reply?.id === message.id && !reply.error, `${route} ${method} returned an error`);
 		return reply.result;
 	}
@@ -278,7 +319,10 @@ function mcpClient(base, route, fetch, authorization) {
 				capabilities: {},
 				clientInfo: { name: 'kofra-mcp-release-smoke', version: '1.0.0' }
 			});
-			check(init?.serverInfo, `${route} did not initialize`);
+			check(
+				init?.serverInfo && init.protocolVersion === '2025-06-18',
+				`${route} did not initialize with the requested protocol version`
+			);
 			await rpc('notifications/initialized', {}, true);
 		},
 		async tools() {
@@ -373,7 +417,10 @@ export async function smoke(env, fetch = globalThis.fetch) {
 	const rejected = mcpClient(base, '/mcp', edge, 'Bearer release-smoke-invalid-token-000000');
 	await rejected.connect();
 	const unknown = await rejected.call('whoami');
-	check(unknown.error, 'An invalid bearer was accepted');
+	check(
+		unknown.error && /^(?:unauthenticated:|Kofra rejected this API token)/.test(unknown.text),
+		'An invalid bearer was not refused as unauthenticated'
+	);
 
 	const token = env.MCP_CANARY_TOKEN ?? '';
 	const workspace = env.MCP_CANARY_WORKSPACE ?? '';
@@ -392,6 +439,8 @@ export async function smoke(env, fetch = globalThis.fetch) {
 	const info = JSON.parse(who.text);
 	check(info.workspace_id === workspace, 'The canary token belongs to another workspace');
 	check(sameSet(info.scopes ?? [], CANARY_SCOPES), 'The canary token scope is not read-only');
+	// A bucket-restricted token would see an empty page in a workspace that has buckets.
+	check(info.buckets === null, 'The canary token is restricted to some buckets');
 	const expires = Date.parse(info.expires_at ?? '');
 	check(
 		Number.isFinite(expires) && expires - Date.now() > CANARY_MIN_LIFETIME_MS,
@@ -399,12 +448,16 @@ export async function smoke(env, fetch = globalThis.fetch) {
 	);
 	const buckets = await canary.call('buckets_list', { limit: 1 });
 	check(!buckets.error, 'The canary bucket read failed');
-	check(JSON.parse(buckets.text).data?.length === 0, 'The canary workspace is not empty');
+	const page = JSON.parse(buckets.text);
+	check(page.data?.length === 0 && page.next_cursor === null, 'The canary workspace is not empty');
 	const today = new Date().toISOString().slice(0, 10);
 	const usage = await canary.call('usage_get', { start_date: today, end_date: today });
 	check(!usage.error, 'The canary usage read failed');
 	const keys = await canary.call('keys_list');
-	check(keys.error, 'An out-of-scope workspace call succeeded');
+	check(
+		keys.error && /^(?:insufficient_scope:|Kofra refused this action)/.test(keys.text),
+		'An out-of-scope workspace call was not refused for its scope'
+	);
 	for (const item of [who, buckets, usage, keys]) {
 		check(!item.text.includes(token), 'A tool result echoed the bearer token');
 	}

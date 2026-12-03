@@ -363,10 +363,16 @@ describe('deployment API origin', () => {
 		const requests = upstream(() => new Response(null, { status: 500 }));
 		const response = await call(
 			'/mcp',
-			{ method: 'POST', headers: { Authorization: AUTH }, body: '{}' },
+			{
+				method: 'POST',
+				headers: { Authorization: AUTH, Origin: 'https://console.kofra.app' },
+				body: '{}'
+			},
 			{ KOFRA_API_ORIGIN: 'https://example.com' }
 		);
 		expect(response.status).toBe(503);
+		// An allowed browser origin can read the refusal.
+		expect(response.headers.get('Access-Control-Allow-Origin')).toBe('https://console.kofra.app');
 		await response.body?.cancel();
 		expect(requests).toEqual([]);
 		const docs = await call('/llms.txt', undefined, { KOFRA_API_ORIGIN: 'https://example.com' });

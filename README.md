@@ -4,7 +4,7 @@ Kofra MCP serves public documentation and uses a scoped Kofra API token for work
 The Cloudflare Worker serves Streamable HTTP.
 Local clients can run the same server over stdio.
 
-**Status:** released to `https://mcp.kofra.app` by the protected release workflow.
+**Status:** production target `https://mcp.kofra.app`, released only by the protected release workflow.
 
 **Indexing:** `X-Robots-Tag: noindex` on every response (pages, discovery files, MCP answers and errors) is
 the authoritative no-index control for the preview. `/robots.txt` also disallows everything, deliberately,
@@ -127,8 +127,10 @@ Each GitHub environment (`staging`, `production`, deployable from `main` only) h
 a `CLOUDFLARE_API_TOKEN` limited to Workers Scripts (account) and Zone Read, DNS Read and Workers Routes on the `kofra.app` zone, `MCP_CANARY_TOKEN`,
 `MCP_CANARY_WORKSPACE`, and the `MCP_HOST` variable.
 
-To roll back, run `pnpm exec wrangler rollback` for the Worker with the environment's token, or promote the
-previous successful staging run. To switch the service off, detach the Custom Domain.
+To roll back, run `pnpm exec wrangler rollback <known-good-version-id> --name <worker>` with that environment's
+token, naming `kofra-mcp-docs` or `kofra-mcp-docs-staging` explicitly. Each release log prints the version
+it deployed. A production dispatch accepts only a staging run of the same `main` commit, so an earlier
+staging run cannot be promoted after `main` moves. To switch the service off, detach the Custom Domain.
 
 ## Contributing and security
 

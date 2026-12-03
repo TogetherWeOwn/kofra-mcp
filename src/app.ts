@@ -166,7 +166,7 @@ async function route(request: Request, env: unknown, ctx: ExecutionContext): Pro
 		if (url.pathname === MANAGEMENT_ROUTE) {
 			const api = apiOrigin(env);
 			// A deployment naming an unknown API origin serves no workspace tools.
-			if (!api) return text('Service unavailable\n', 'text/plain', 503);
+			if (!api) return mcpResponse(text('Service unavailable\n', 'text/plain', 503), origin);
 			mcp = managementHandler(api);
 		}
 		return mcpResponse(await mcp(request, env, ctx), origin);
