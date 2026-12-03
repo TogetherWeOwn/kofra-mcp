@@ -111,6 +111,14 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
+      # A re-run keeps its original commit; refuse it once main has moved on.
+      - name: Verify the release commit is still the main tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          [[ "$tip" == "$GITHUB_SHA" ]] || { echo "main moved past this release commit"; exit 1; }
       - name: Deploy the checked bundle
         id: deploy
         env:

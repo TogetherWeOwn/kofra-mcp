@@ -129,8 +129,9 @@ a `CLOUDFLARE_API_TOKEN` limited to Workers Scripts (account) and Zone Read, DNS
 
 To roll back, run `pnpm exec wrangler rollback <known-good-version-id> --name <worker>` with that environment's
 token, naming `kofra-mcp-docs` or `kofra-mcp-docs-staging` explicitly. Each release log prints the version
-it deployed. A production dispatch accepts only a staging run of the same `main` commit, so an earlier
-staging run cannot be promoted after `main` moves. To switch the service off, detach the Custom Domain.
+it deployed. A production dispatch accepts only a staging run of the same `main` commit, and every deploy (re-runs
+included) stops unless its commit is still the `main` tip, so an earlier staging run cannot be promoted after
+`main` moves. To switch the service off, detach the Custom Domain.
 
 ## Contributing and security
 

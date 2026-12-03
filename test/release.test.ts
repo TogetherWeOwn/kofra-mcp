@@ -4,6 +4,7 @@ import {
 	parseJsonc,
 	releaseConfig,
 	releaseSettings,
+	deployedVersion,
 	readMcpReply,
 	routeMatchesHost,
 	smoke
@@ -182,7 +183,9 @@ describe('route guard', () => {
 			'*.kofra.app/*',
 			'*kofra.app/*',
 			'*mcp.kofra.app/*',
-			'MCP.kofra.app/*'
+			'MCP.kofra.app/*',
+			'https://mcp.kofra.app/mcp',
+			'http://*.kofra.app/*'
 		]) {
 			expect(routeMatchesHost(pattern, 'mcp.kofra.app')).toBe(true);
 		}
@@ -220,11 +223,56 @@ describe('MCP reply reader', () => {
 		expect(reply).toEqual({ jsonrpc: '2.0', id: 3, result: { ok: true } });
 	});
 
+	it('keeps a CRLF split across chunks inside one event', async () => {
+		const reply = await readMcpReply(
+			sse(['data: {"jsonrpc":"2.0",\r', '\ndata: "id":4,"result":{}}\r\n\r\n']),
+			4
+		);
+		expect(reply).toEqual({ jsonrpc: '2.0', id: 4, result: {} });
+	});
+
+	it('ignores an event the stream never completes', async () => {
+		const closed = new Response('data: {"jsonrpc":"2.0","id":5,"result":{}}\n', {
+			headers: { 'Content-Type': 'text/event-stream' }
+		});
+		expect(await readMcpReply(closed, 5)).toBeNull();
+	});
+
+	it('caps SSE answers by bytes, not characters', async () => {
+		const big = new Response(`data: "${'é'.repeat(600_000)}"\n\n`, {
+			headers: { 'Content-Type': 'text/event-stream' }
+		});
+		await expect(readMcpReply(big, 1)).rejects.toThrow('size limit');
+	});
+
 	it('reads a JSON reply', async () => {
 		expect(await readMcpReply(Response.json({ jsonrpc: '2.0', id: 1, result: {} }), 1)).toEqual({
 			jsonrpc: '2.0',
 			id: 1,
 			result: {}
 		});
+	});
+});
+
+describe('deployed version', () => {
+	it('takes the one version ID Wrangler reports for the deploy', () => {
+		const id = '0f6a2b4c-1d3e-4f50-8a9b-0c1d2e3f4a5b';
+		const line = (entry: object) => JSON.stringify(entry);
+		expect(
+			deployedVersion(
+				[
+					line({ type: 'wrangler-session', version: 1 }),
+					line({ type: 'deploy', version_id: id })
+				].join('\n')
+			)
+		).toBe(id);
+		expect(deployedVersion(line({ type: 'deploy', version_id: 'latest' }))).toBeUndefined();
+		expect(
+			deployedVersion(
+				[line({ type: 'deploy', version_id: id }), line({ type: 'deploy', version_id: id })].join(
+					'\n'
+				)
+			)
+		).toBeUndefined();
 	});
 });

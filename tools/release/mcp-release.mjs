@@ -157,27 +157,35 @@ async function deploy(env) {
 	// both stay off the job log and the runner's disk.
 	const logs = mkdtempSync(join(tmpdir(), 'wrangler-'));
 	let result;
+	let uploaded;
 	try {
 		result = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', '--config', configPath], {
 			stdio: ['ignore', 'ignore', 'ignore'],
-			env: { ...env, WRANGLER_LOG: 'none', WRANGLER_LOG_PATH: logs },
+			env: {
+				...env,
+				WRANGLER_LOG: 'none',
+				WRANGLER_WRITE_LOGS: 'false',
+				WRANGLER_LOG_PATH: logs,
+				WRANGLER_OUTPUT_FILE_PATH: join(logs, 'output.json')
+			},
 			timeout: 180_000
 		});
+		if (result.status === 0)
+			uploaded = deployedVersion(readFileSync(join(logs, 'output.json'), 'utf8'));
 	} finally {
 		rmSync(logs, { recursive: true, force: true });
 	}
 	check(result.status === 0, `Worker deploy failed (exit ${result.status ?? 'unavailable'})`);
+	check(uploaded, 'Wrangler did not report the deployed version');
 	const deployments = await api(
 		`/accounts/${account}/workers/scripts/${settings.worker}/deployments`
 	);
 	const versions = deployments.deployments?.[0]?.versions ?? [];
 	check(
-		versions.length === 1 &&
-			versions[0].percentage === 100 &&
-			VERSION_ID.test(versions[0].version_id),
-		'The active deployment is not one version at 100%'
+		versions.length === 1 && versions[0].percentage === 100 && versions[0].version_id === uploaded,
+		'The active deployment is not the uploaded version at 100%'
 	);
-	const version = versions[0].version_id;
+	const version = uploaded;
 
 	await api(domainsPath, 'PUT', {
 		hostname: settings.host,
@@ -192,13 +200,13 @@ async function deploy(env) {
 	check(
 		attached.length === 1 &&
 			attached[0].service === settings.worker &&
-			attached[0].enabled !== false &&
-			attached[0].previews_enabled !== true,
+			attached[0].enabled === true &&
+			attached[0].previews_enabled === false,
 		'The Custom Domain readback did not show the release Worker without previews'
 	);
 	const subdomain = await api(`/accounts/${account}/workers/scripts/${settings.worker}/subdomain`);
 	check(
-		subdomain.enabled === false && subdomain.previews_enabled !== true,
+		subdomain.enabled === false && subdomain.previews_enabled === false,
 		'The workers.dev route or its previews are still enabled'
 	);
 	console.log(
@@ -207,9 +215,23 @@ async function deploy(env) {
 	if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `version=${version}\n`);
 }
 
+/** The version ID from Wrangler's structured output (one JSON entry per line). */
+export function deployedVersion(output) {
+	const ids = output
+		.split('\n')
+		.filter((line) => line.trim())
+		.map((line) => JSON.parse(line))
+		.filter((entry) => entry.type === 'deploy')
+		.map((entry) => entry.version_id);
+	return ids.length === 1 && VERSION_ID.test(ids[0]) ? ids[0] : undefined;
+}
+
 /** Whether a Workers Route pattern (`host/path`, optional leading `*`) can match the host. */
 export function routeMatchesHost(pattern, host) {
-	const hostPart = String(pattern).split('/', 1)[0].toLowerCase();
+	const hostPart = String(pattern)
+		.replace(/^https?:\/\//i, '')
+		.split('/', 1)[0]
+		.toLowerCase();
 	if (hostPart.startsWith('*')) return host.endsWith(hostPart.slice(1));
 	return hostPart === host;
 }
@@ -247,24 +269,26 @@ export async function readMcpReply(response, id) {
 		return JSON.parse((await readCapped(response)) || 'null');
 	}
 	check(response.body, 'An SSE answer had no body');
-	const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
 	let buffer = '';
 	let bytes = 0;
 	try {
 		for (;;) {
 			const { done, value } = await reader.read();
 			if (value) {
-				bytes += value.length;
+				bytes += value.byteLength;
 				check(bytes <= MAX_SMOKE_BYTES, 'A smoke response exceeded the size limit');
-				buffer += value.replace(/\r\n?/g, '\n');
 			}
+			buffer += decoder.decode(value, { stream: !done });
+			// Hold back a final CR: its LF may arrive in the next chunk.
+			const held = !done && buffer.endsWith('\r') ? '\r' : '';
+			let text = (held ? buffer.slice(0, -1) : buffer).replace(/\r\n?/g, '\n');
+			// Dispatch only events completed by a blank line.
 			let end;
-			while (
-				(end = buffer.indexOf('\n\n')) >= 0 ||
-				(done && buffer.trim() && (end = buffer.length))
-			) {
-				const event = buffer.slice(0, end);
-				buffer = buffer.slice(end + 2);
+			while ((end = text.indexOf('\n\n')) >= 0) {
+				const event = text.slice(0, end);
+				text = text.slice(end + 2);
 				const data = event
 					.split('\n')
 					.filter((line) => line.startsWith('data:'))
@@ -274,6 +298,7 @@ export async function readMcpReply(response, id) {
 				const message = JSON.parse(data);
 				if (message?.id === id) return message;
 			}
+			buffer = text + held;
 			if (done) return null;
 		}
 	} finally {
@@ -418,7 +443,7 @@ export async function smoke(env, fetch = globalThis.fetch) {
 	await rejected.connect();
 	const unknown = await rejected.call('whoami');
 	check(
-		unknown.error && /^(?:unauthenticated:|Kofra rejected this API token)/.test(unknown.text),
+		unknown.error && unknown.text.startsWith('unauthenticated:'),
 		'An invalid bearer was not refused as unauthenticated'
 	);
 
@@ -455,7 +480,7 @@ export async function smoke(env, fetch = globalThis.fetch) {
 	check(!usage.error, 'The canary usage read failed');
 	const keys = await canary.call('keys_list');
 	check(
-		keys.error && /^(?:insufficient_scope:|Kofra refused this action)/.test(keys.text),
+		keys.error && keys.text.startsWith('insufficient_scope:'),
 		'An out-of-scope workspace call was not refused for its scope'
 	);
 	for (const item of [who, buckets, usage, keys]) {
