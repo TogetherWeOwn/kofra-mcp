@@ -124,7 +124,7 @@ and usage, and have an out-of-scope call refused. It fails once the token is wit
 rotate it before then.
 
 Each GitHub environment (`staging`, `production`, deployable from `main` only) holds `CLOUDFLARE_ACCOUNT_ID`,
-a `CLOUDFLARE_API_TOKEN` limited to Workers Scripts (account) and Zone Read, DNS Read and Workers Routes on the `kofra.app` zone, `MCP_CANARY_TOKEN`,
+a `CLOUDFLARE_API_TOKEN` with account-level Workers Scripts Write and, on the `kofra.app` zone, Zone Read, DNS Read and Workers Routes Write, `MCP_CANARY_TOKEN`,
 `MCP_CANARY_WORKSPACE`, and the `MCP_HOST` variable.
 
 To roll back, run `pnpm exec wrangler rollback <known-good-version-id> --name <worker>` with that environment's
