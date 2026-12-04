@@ -162,6 +162,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run test:unit
+      - run: python3 -B -m unittest discover -s .github/scripts
 
   build:
     name: build (generate --check, wrangler dry-run)
