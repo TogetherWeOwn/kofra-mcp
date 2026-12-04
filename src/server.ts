@@ -33,7 +33,8 @@ const TEXT_NO_RESULTS = 'No documentation page matches this query.';
 
 const DOCS_INSTRUCTIONS =
 	'Kofra documentation: API conventions, a reference page per API operation and the error catalogue. ' +
-	'Use docs_search to find pages, then docs_read with a slug to read one.';
+	'Use docs_search to find pages, then docs_read with a slug to read one. ' +
+	'For workspace setup and a read-only usage quickstart, call docs_read with slug ai-agents.';
 
 // Tool descriptions are static and reviewed; nothing from a request or from
 // page content ever becomes part of one.
@@ -147,7 +148,7 @@ export function createServer(token?: string, apiOrigin?: string): McpServer {
 		{ name: SERVER_NAME, title: 'Kofra documentation', version: SERVER_VERSION },
 		{
 			instructions: token
-				? `${DOCS_INSTRUCTIONS} Management tools use your Kofra API token and its scopes.`
+				? `${DOCS_INSTRUCTIONS} For a read-only usage check, use whoami to verify the workspace and the usage:read scope, then call usage_get for an inclusive UTC date range.`
 				: DOCS_INSTRUCTIONS,
 			cacheHints: {
 				'resources/list': PUBLIC_HOUR,
