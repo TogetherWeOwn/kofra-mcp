@@ -1,7 +1,7 @@
 // Release steps for the protected release workflow: `deploy` uploads the
 // checked CI bundle in release-bundle/ and attaches the release hostname as a
 // Workers Custom Domain; `smoke` checks the public routes anonymously and the
-// workspace endpoint with the environment's test-fixture canary token.
+// workspace endpoint through a temporary Worker with a private binding.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
@@ -16,6 +16,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { deleteChecker, runChecker } from './checker.mjs';
+import {
+	check,
+	DOCS_TOOLS,
+	fromRelease,
+	mcpClient,
+	readCapped,
+	ReleaseError,
+	sameSet,
+	VERSION_ID,
+	versionedFetch
+} from './smoke-checks.mjs';
 
 const PRODUCTION_HOST = 'mcp.kofra.app';
 const TARGETS = {
@@ -24,22 +36,6 @@ const TARGETS = {
 };
 const ZONE = 'kofra.app';
 const BUNDLE = 'release-bundle';
-const DOCS_TOOLS = ['docs_search', 'docs_read'];
-const CANARY_SCOPES = ['buckets:read', 'usage:read'];
-const DAY_MS = 86_400_000;
-/** Larger smoke answers are refused unread. */
-const MAX_SMOKE_BYTES = 1_000_000;
-const VERSION_HEADER = 'Kofra-MCP-Version';
-const VERSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-/** A canary token closer than this to expiry fails the release, so it is rotated in time. */
-const CANARY_MIN_LIFETIME_MS = 14 * DAY_MS;
-
-class ReleaseError extends Error {}
-
-function check(condition, message) {
-	if (!condition) throw new ReleaseError(message);
-}
-
 /** The release target, its Worker, API origin and hostname. */
 export function releaseSettings(env) {
 	const target = env.TARGET;
@@ -95,28 +91,42 @@ export function releaseConfig(source, settings, files) {
 	};
 }
 
-async function deploy(env) {
-	const settings = releaseSettings(env);
+export function cloudflareApi(env) {
 	const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = env;
-	check(account && token, 'Missing Cloudflare deployment credentials');
-	async function api(path, method = 'GET', body) {
+	check(/^[0-9a-f]{32}$/.test(account ?? '') && token, 'Missing Cloudflare deployment credentials');
+	return async (path, { method = 'GET', body, allowMissingWorker = false } = {}) => {
+		const headers = { Authorization: `Bearer ${token}` };
+		if (body && !(body instanceof FormData)) {
+			headers['Content-Type'] = 'application/json';
+			body = JSON.stringify(body);
+		}
 		const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
 			method,
 			redirect: 'error',
-			headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-			body: body && JSON.stringify(body),
-			signal: AbortSignal.timeout(15_000)
+			headers,
+			body,
+			signal: AbortSignal.timeout(30_000)
 		});
+		if (response.status === 204) return null;
 		const info = await response.json();
 		if (!response.ok || !info.success) {
 			const codes = (info.errors ?? [])
 				.map(({ code }) => code)
-				.filter((code) => Number.isSafeInteger(code))
-				.join(', ');
-			throw new ReleaseError(`Cloudflare API returned HTTP ${response.status} (codes: ${codes})`);
+				.filter((code) => Number.isSafeInteger(code));
+			if (allowMissingWorker && response.status === 404 && codes.length === 1 && codes[0] === 10007)
+				return null;
+			throw new ReleaseError(
+				`Cloudflare API returned HTTP ${response.status} (codes: ${codes.join(', ')})`
+			);
 		}
 		return info.result;
-	}
+	};
+}
+
+async function deploy(env) {
+	const settings = releaseSettings(env);
+	const account = env.CLOUDFLARE_ACCOUNT_ID;
+	const api = cloudflareApi(env);
 
 	const files = readdirSync(BUNDLE);
 	const source = parseJsonc(readFileSync('wrangler.jsonc', 'utf8'));
@@ -134,8 +144,7 @@ async function deploy(env) {
 	const zones = await api(`/zones?name=${ZONE}&status=active&account.id=${account}`);
 	check(zones.length === 1, 'Expected one active kofra.app zone in the deployment account');
 	const zone = zones[0].id;
-	// A Workers Route matching the hostname would run before the Custom Domain's Worker and
-	// see the canary bearer, so any match, wildcards included, stops the release.
+	// A matching Workers Route takes priority over the Custom Domain release Worker.
 	const checkRoutes = async () => {
 		const routes = await api(`/zones/${zone}/workers/routes`);
 		check(
@@ -193,12 +202,15 @@ async function deploy(env) {
 	);
 	const version = uploaded;
 
-	await api(domainsPath, 'PUT', {
-		hostname: settings.host,
-		service: settings.worker,
-		zone_id: zone,
-		enabled: true,
-		previews_enabled: false
+	await api(domainsPath, {
+		method: 'PUT',
+		body: {
+			hostname: settings.host,
+			service: settings.worker,
+			zone_id: zone,
+			enabled: true,
+			previews_enabled: false
+		}
 	});
 	const attached = (await api(`${domainsPath}?hostname=${settings.host}`)).filter(
 		(entry) => entry.hostname === settings.host
@@ -210,7 +222,7 @@ async function deploy(env) {
 			attached[0].previews_enabled === false,
 		'The Custom Domain readback did not show the release Worker without previews'
 	);
-	// Again right before the smoke sends the canary bearer.
+	// Check for a route added during deployment before probing the public hostname.
 	await checkRoutes();
 	const subdomain = await api(`/accounts/${account}/workers/scripts/${settings.worker}/subdomain`);
 	check(
@@ -244,182 +256,31 @@ export function routeMatchesHost(pattern, host) {
 	return hostPart === host;
 }
 
-/** Reads at most MAX_SMOKE_BYTES of a response body as text. */
-async function readCapped(response) {
-	const declared = Number(response.headers.get('Content-Length'));
-	if (declared > MAX_SMOKE_BYTES) {
-		await response.body?.cancel();
-		throw new ReleaseError('A smoke response exceeded the size limit');
-	}
-	if (!response.body) return '';
-	const reader = response.body.getReader();
-	const chunks = [];
-	let bytes = 0;
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		bytes += value.byteLength;
-		if (bytes > MAX_SMOKE_BYTES) {
-			await reader.cancel();
-			throw new ReleaseError('A smoke response exceeded the size limit');
-		}
-		chunks.push(value);
-	}
-	return Buffer.concat(chunks).toString('utf8');
-}
-
-/**
- * Reads the JSON-RPC response with the given id from a JSON or SSE answer. SSE events are
- * parsed as they arrive (data lines joined), so a stream left open after the reply is fine.
- */
-export async function readMcpReply(response, id) {
-	if (!(response.headers.get('Content-Type') ?? '').startsWith('text/event-stream')) {
-		return JSON.parse((await readCapped(response)) || 'null');
-	}
-	check(response.body, 'An SSE answer had no body');
-	const reader = response.body.getReader();
-	const decoder = new TextDecoder();
-	let buffer = '';
-	let bytes = 0;
-	let afterCR = false;
-	try {
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (value) {
-				bytes += value.byteLength;
-				check(bytes <= MAX_SMOKE_BYTES, 'A smoke response exceeded the size limit');
-			}
-			let chunk = decoder.decode(value, { stream: !done });
-			// A CR ends a line at once; an LF that follows it in the next chunk is the same break.
-			if (afterCR && chunk.startsWith('\n')) chunk = chunk.slice(1);
-			if (chunk) afterCR = chunk.endsWith('\r');
-			let text = buffer + chunk.replace(/\r\n?/g, '\n');
-			// Dispatch only events completed by a blank line.
-			let end;
-			while ((end = text.indexOf('\n\n')) >= 0) {
-				const event = text.slice(0, end);
-				text = text.slice(end + 2);
-				const data = event
-					.split('\n')
-					.filter((line) => line.startsWith('data:'))
-					.map((line) => line.slice(line.startsWith('data: ') ? 6 : 5))
-					.join('\n');
-				if (!data) continue;
-				const message = JSON.parse(data);
-				if (message?.id === id) return message;
-			}
-			buffer = text;
-			if (done) return null;
-		}
-	} finally {
-		await reader.cancel().catch(() => {});
-	}
-}
-
-/** A minimal Streamable HTTP MCP client: one JSON-RPC exchange per POST. */
-function mcpClient(base, route, fetch, authorization) {
-	let id = 0;
-	let session;
-	async function rpc(method, params, notify = false) {
-		const headers = {
-			'Content-Type': 'application/json',
-			Accept: 'application/json, text/event-stream',
-			'Mcp-Protocol-Version': '2025-06-18'
-		};
-		if (authorization) headers.Authorization = authorization;
-		if (session) headers['Mcp-Session-Id'] = session;
-		const message = { jsonrpc: '2.0', method, params };
-		if (!notify) message.id = ++id;
-		const response = await fetch(new URL(route, base), {
-			method: 'POST',
-			headers,
-			body: JSON.stringify(message),
-			redirect: 'manual',
-			signal: AbortSignal.timeout(20_000)
-		});
-		check(response.ok, `${route} ${method} returned HTTP ${response.status}`);
-		session = response.headers.get('Mcp-Session-Id') ?? session;
-		if (notify) {
-			await response.body?.cancel();
-			return undefined;
-		}
-		const reply = await readMcpReply(response, message.id);
-		check(reply?.id === message.id && !reply.error, `${route} ${method} returned an error`);
-		return reply.result;
-	}
-	return {
-		async connect() {
-			const init = await rpc('initialize', {
-				protocolVersion: '2025-06-18',
-				capabilities: {},
-				clientInfo: { name: 'kofra-mcp-release-smoke', version: '1.0.0' }
-			});
-			check(
-				init?.serverInfo && init.protocolVersion === '2025-06-18',
-				`${route} did not initialize with the requested protocol version`
-			);
-			await rpc('notifications/initialized', {}, true);
-		},
-		async tools() {
-			return (await rpc('tools/list', {})).tools.map((tool) => tool.name);
-		},
-		async call(name, args = {}) {
-			const result = await rpc('tools/call', { name, arguments: args });
-			const text = result.content?.find((item) => item.type === 'text')?.text ?? '';
-			return { error: result.isError === true, text };
-		}
-	};
-}
-
-function sameSet(a, b) {
-	return a.length === b.length && [...a].sort().join() === [...b].sort().join();
-}
-
-export async function smoke(env, fetch = globalThis.fetch) {
-	const settings = releaseSettings(env);
-	const base = `https://${settings.host}`;
-	const version = env.RELEASE_VERSION ?? '';
-	check(VERSION_ID.test(version), 'RELEASE_VERSION is missing or invalid');
-	const fromRelease = (response) => response.headers.get(VERSION_HEADER) === version;
-	// Every answer the smoke relies on must come from the version this run deployed.
-	const edge = async (input, init) => {
-		const response = await fetch(input, init);
-		if (!fromRelease(response)) {
-			await response.body?.cancel();
-			throw new ReleaseError('A response came from another Worker version');
-		}
-		return response;
-	};
-	const request = (path, init = {}) =>
-		fetch(new URL(path, base), {
+export async function smokePublic({ base, version, waitMs = 480_000 }, fetch = globalThis.fetch) {
+	const edge = versionedFetch(fetch, version);
+	const request = (path, init = {}, send = fetch) =>
+		send(new URL(path, base), {
 			redirect: 'manual',
 			signal: AbortSignal.timeout(15_000),
 			...init,
 			headers: { 'Cache-Control': 'no-cache', ...init.headers }
 		});
 
-	const get = async (path, init) => {
-		const response = await request(path, init);
-		if (!fromRelease(response)) {
-			await response.body?.cancel();
-			throw new ReleaseError('A response came from another Worker version');
-		}
-		return response;
-	};
+	const get = (path, init) => request(path, init, edge);
 
 	// A new Custom Domain needs a few minutes for DNS and its certificate, and an earlier
 	// version can answer for a few seconds after an upload.
-	const deadline = Date.now() + Number(env.SMOKE_WAIT_MS ?? 480_000);
+	const deadline = Date.now() + waitMs;
 	for (;;) {
 		try {
 			const index = await request('/');
-			const ready = index.status === 200 && fromRelease(index);
+			const ready = index.status === 200 && fromRelease(index, version);
 			const text = await readCapped(index);
 			if (ready && text.includes('Workspace MCP: /mcp')) break;
 		} catch {
 			// Not reachable yet.
 		}
-		check(Date.now() < deadline, `${settings.host} did not start serving the Worker`);
+		check(Date.now() < deadline, `${new URL(base).hostname} did not start serving the Worker`);
 		await delay(10_000);
 	}
 
@@ -448,67 +309,33 @@ export async function smoke(env, fetch = globalThis.fetch) {
 	await anonymous.connect();
 	check(sameSet(await anonymous.tools(), DOCS_TOOLS), '/mcp exposed workspace tools anonymously');
 	console.log('Anonymous MCP: /docs search works; /mcp lists only the documentation tools.');
-
-	const rejected = mcpClient(base, '/mcp', edge, 'Bearer release-smoke-invalid-token-000000');
-	await rejected.connect();
-	const unknown = await rejected.call('whoami');
-	check(
-		unknown.error && unknown.text.startsWith('unauthenticated:'),
-		'An invalid bearer was not refused as unauthenticated'
-	);
-
-	const token = env.MCP_CANARY_TOKEN ?? '';
-	const workspace = env.MCP_CANARY_WORKSPACE ?? '';
-	check(/^[A-Za-z0-9._~+/-]{24,512}$/.test(token), 'MCP_CANARY_TOKEN is missing or invalid');
-	check(/^[A-Za-z0-9_]{4,64}$/.test(workspace), 'MCP_CANARY_WORKSPACE is missing or invalid');
-	const canary = mcpClient(base, '/mcp', edge, `Bearer ${token}`);
-	await canary.connect();
-	const tools = await canary.tools();
-	check(
-		DOCS_TOOLS.every((name) => tools.includes(name)) &&
-			['whoami', 'buckets_list', 'usage_get', 'keys_list'].every((name) => tools.includes(name)),
-		'/mcp did not list the workspace tools for the canary token'
-	);
-	const who = await canary.call('whoami');
-	check(!who.error, 'The canary token was not accepted');
-	const info = JSON.parse(who.text);
-	check(info.workspace_id === workspace, 'The canary token belongs to another workspace');
-	check(sameSet(info.scopes ?? [], CANARY_SCOPES), 'The canary token scope is not read-only');
-	// A bucket-restricted token would see an empty page in a workspace that has buckets.
-	check(info.buckets === null, 'The canary token is restricted to some buckets');
-	const expires = Date.parse(info.expires_at ?? '');
-	check(
-		Number.isFinite(expires) && expires - Date.now() > CANARY_MIN_LIFETIME_MS,
-		'The canary token expires within 14 days; rotate it'
-	);
-	const buckets = await canary.call('buckets_list', { limit: 1 });
-	check(!buckets.error, 'The canary bucket read failed');
-	const page = JSON.parse(buckets.text);
-	check(page.data?.length === 0 && page.next_cursor === null, 'The canary workspace is not empty');
-	const today = new Date().toISOString().slice(0, 10);
-	const usage = await canary.call('usage_get', { start_date: today, end_date: today });
-	check(!usage.error, 'The canary usage read failed');
-	const keys = await canary.call('keys_list');
-	check(
-		keys.error && keys.text.startsWith('insufficient_scope:'),
-		'An out-of-scope workspace call was not refused for its scope'
-	);
-	for (const item of [who, buckets, usage, keys]) {
-		check(!item.text.includes(token), 'A tool result echoed the bearer token');
-	}
-	const days = Math.floor((expires - Date.now()) / DAY_MS);
-	console.log(
-		`Canary: whoami, bucket and usage reads succeeded on the fixture workspace; ` +
-			`out-of-scope keys call refused; invalid bearer refused; token valid ${days} more days.`
-	);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 	try {
 		const command = process.argv[2];
 		if (command === 'deploy') await deploy(process.env);
-		else if (command === 'smoke') await smoke(process.env);
-		else throw new ReleaseError('Usage: mcp-release.mjs deploy|smoke');
+		else if (command === 'smoke') {
+			const { host } = releaseSettings(process.env);
+			await smokePublic({ base: `https://${host}`, version: process.env.RELEASE_VERSION });
+		} else if (command === 'canary') {
+			const env = process.env;
+			const { worker } = releaseSettings(env);
+			const source = parseJsonc(readFileSync('wrangler.jsonc', 'utf8'));
+			await runChecker({
+				api: cloudflareApi(env),
+				account: env.CLOUDFLARE_ACCOUNT_ID,
+				worker,
+				compatibility_date: source.compatibility_date,
+				version: env.RELEASE_VERSION,
+				token: env.MCP_CANARY_TOKEN,
+				workspace: env.MCP_CANARY_WORKSPACE,
+				output: env.GITHUB_OUTPUT
+			});
+		} else if (command === 'cleanup') {
+			const env = process.env;
+			await deleteChecker(cloudflareApi(env), env.CLOUDFLARE_ACCOUNT_ID, env.RELEASE_CHECKER);
+		} else throw new ReleaseError('Usage: mcp-release.mjs deploy|smoke|canary|cleanup');
 	} catch (error) {
 		// Network and parser errors can quote URLs, headers or response data.
 		console.error(error instanceof ReleaseError ? error.message : 'Release step failed');

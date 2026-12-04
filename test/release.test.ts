@@ -5,10 +5,18 @@ import {
 	releaseConfig,
 	releaseSettings,
 	deployedVersion,
-	readMcpReply,
 	routeMatchesHost,
-	smoke
+	smokePublic
 } from '../tools/release/mcp-release.mjs';
+import { checkCanary, readMcpReply } from '../tools/release/smoke-checks.mjs';
+import checker, {
+	checkerKey,
+	checkerProof,
+	checkerTrigger,
+	PROOF_HEADER,
+	TRIGGER_HEADER
+} from '../tools/release/canary-worker.mjs';
+import { deleteChecker, runChecker } from '../tools/release/checker.mjs';
 import { call } from './helpers';
 
 const HOST = 'mcp-staging.kofra.app';
@@ -44,24 +52,28 @@ function stagingApi(info: Record<string, unknown>) {
 	return seen;
 }
 
-/** Serves the release hostname from the in-process Worker with the staging settings. */
-async function edge(input: string | URL | Request, init?: RequestInit) {
-	const url = new URL(input instanceof Request ? input.url : input);
-	expect(url.origin).toBe(`https://${HOST}`);
-	return call(new Request(url, init), undefined, {
+function releaseWorker(request: Request) {
+	return call(request, undefined, {
 		KOFRA_API_ORIGIN: 'https://api-staging.kofra.app',
 		CF_VERSION_METADATA: { id: served }
 	});
 }
 
-const env = {
-	TARGET: 'staging',
-	MCP_HOST: HOST,
-	MCP_CANARY_TOKEN: TOKEN,
-	MCP_CANARY_WORKSPACE: WORKSPACE,
-	SMOKE_WAIT_MS: '0',
-	RELEASE_VERSION: VERSION
-};
+const base = `https://${HOST}`;
+const publicOptions = { base, version: VERSION, waitMs: 0 };
+const fixture = { token: TOKEN, workspace: WORKSPACE, version: VERSION };
+const publicFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+	const request = new Request(input, init);
+	expect(new URL(request.url).origin).toBe(base);
+	expect(request.headers.has('Authorization')).toBe(false);
+	return releaseWorker(request);
+});
+const bindingFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+	const request = new Request(input, init);
+	expect(request.url).toBe('https://kofra-mcp.invalid/mcp');
+	expect(request.headers.has('Authorization')).toBe(true);
+	return releaseWorker(request);
+});
 
 const info = {
 	id: 'tok_01jd3p5d9v1n6z8r0t2v4x6y8a',
@@ -100,7 +112,11 @@ describe('release settings', () => {
 	it('uploads the CI bundle unchanged with no workers.dev route', () => {
 		const source = parseJsonc(readFileSync('wrangler.jsonc', 'utf8'));
 		const files = ['index.js', `${'a'.repeat(40)}-content.json`, 'index.js.map', 'README.md'];
-		const config = releaseConfig(source, releaseSettings(env), files);
+		const config = releaseConfig(
+			source,
+			releaseSettings({ TARGET: 'staging', MCP_HOST: HOST }),
+			files
+		);
 		expect(config).toMatchObject({
 			name: 'kofra-mcp-docs-staging',
 			main: 'index.js',
@@ -113,14 +129,24 @@ describe('release settings', () => {
 			compatibility_flags: source.compatibility_flags
 		});
 		expect(config).not.toHaveProperty('routes');
-		expect(() => releaseConfig(source, releaseSettings(env), ['index.js'])).toThrow();
+		expect(() =>
+			releaseConfig(source, releaseSettings({ TARGET: 'staging', MCP_HOST: HOST }), ['index.js'])
+		).toThrow();
 	});
 });
 
 describe('release smoke', () => {
-	it('passes against the Worker with a read-only fixture token', async () => {
+	it('probes the public host without sending any bearer or calling the API', async () => {
 		const seen = stagingApi(info);
-		await smoke(env, edge as typeof fetch);
+		await smokePublic(publicOptions, publicFetch as typeof fetch);
+		expect(seen).toEqual([]);
+	});
+
+	it('reads the fixture through the binding with the scoped canary token', async () => {
+		const seen = stagingApi(info);
+		await checkCanary(fixture, bindingFetch);
+		expect(seen).toContain('https://api-staging.kofra.app/v1/buckets');
+		expect(seen).toContain('https://api-staging.kofra.app/v1/usage/days');
 		expect(seen.every((url) => url.startsWith('https://api-staging.kofra.app/'))).toBe(true);
 		expect(seen).toContain('https://api-staging.kofra.app/v1/tokens/verify');
 	});
@@ -132,17 +158,20 @@ describe('release smoke', () => {
 			[{ ...info, expires_at: new Date(Date.now() + 3 * 86_400_000).toISOString() }, 'rotate']
 		] as const) {
 			stagingApi(bad);
-			await expect(smoke(env, edge as typeof fetch)).rejects.toThrow(reason);
+			await expect(checkCanary(fixture, bindingFetch)).rejects.toThrow(reason);
 		}
 	});
 
 	it('fails while another Worker version answers', async () => {
 		stagingApi(info);
 		served = '11111111-2222-4333-8444-555555555555';
-		await expect(smoke(env, edge as typeof fetch)).rejects.toThrow('did not start serving');
-		await expect(smoke({ ...env, RELEASE_VERSION: '' }, edge as typeof fetch)).rejects.toThrow(
-			'RELEASE_VERSION'
+		await expect(smokePublic(publicOptions, publicFetch as typeof fetch)).rejects.toThrow(
+			'did not start serving'
 		);
+		await expect(checkCanary(fixture, bindingFetch)).rejects.toThrow('another Worker version');
+		await expect(
+			smokePublic({ ...publicOptions, version: '' }, publicFetch as typeof fetch)
+		).rejects.toThrow('RELEASE_VERSION');
 	});
 
 	it('fails when the refusals come from an outage rather than auth or scope', async () => {
@@ -159,19 +188,128 @@ describe('release smoke', () => {
 				return Response.json({ code: 'service_unavailable' }, { status: 503 });
 			})
 		);
-		await expect(smoke(env, edge as typeof fetch)).rejects.toThrow('unauthenticated');
+		await expect(checkCanary(fixture, bindingFetch)).rejects.toThrow('unauthenticated');
 	});
 
 	it('fails for a bucket-restricted token', async () => {
 		stagingApi({ ...info, buckets: ['other'] });
-		await expect(smoke(env, edge as typeof fetch)).rejects.toThrow('restricted');
+		await expect(checkCanary(fixture, bindingFetch)).rejects.toThrow('restricted');
 	});
 
 	it('requires the canary settings', async () => {
 		stagingApi(info);
-		await expect(smoke({ ...env, MCP_CANARY_TOKEN: '' }, edge as typeof fetch)).rejects.toThrow(
+		await expect(checkCanary({ ...fixture, token: '' }, bindingFetch)).rejects.toThrow(
 			'MCP_CANARY_TOKEN'
 		);
+	});
+});
+
+describe('checker lifecycle', () => {
+	const triggerUrl = 'https://checker.example.workers.dev/check';
+	const account = '0'.repeat(32);
+	const name = `ts-kofra-mcp-releasecanary-checker-${'0'.repeat(24)}`;
+	const scriptPath = `/accounts/${account}/workers/scripts/${name}`;
+	const wrongVersion = '11111111-2222-4333-8444-555555555555';
+
+	it('does not delete a PR test Worker', async () => {
+		const api = vi.fn();
+		await expect(
+			deleteChecker(api, account, name.replace('releasecanary', 'pr11'))
+		).rejects.toThrow('Invalid release checker name');
+		expect(api).not.toHaveBeenCalled();
+	});
+
+	it('requires a valid trigger within the checker lifetime', async () => {
+		const fetch = vi.fn();
+		const secret = btoa('x'.repeat(32));
+		const trigger = await checkerTrigger(await checkerKey(secret));
+		const settings = {
+			CHECKER_KEY: secret,
+			CHECKER_EXPIRES_AT: Date.now() + 60_000,
+			RELEASE_WORKER: { fetch }
+		};
+		const makeRequest = (value: string) =>
+			new Request(triggerUrl, { method: 'POST', headers: { [TRIGGER_HEADER]: value } });
+		expect((await checker.fetch(makeRequest(btoa('y'.repeat(32))), settings)).status).toBe(404);
+		expect(
+			(await checker.fetch(makeRequest(trigger), { ...settings, CHECKER_EXPIRES_AT: 0 })).status
+		).toBe(404);
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['pass', null],
+		['wrong-version', 'no signed success proof'],
+		['wrong-proof-version', 'no signed success proof'],
+		['unsigned', 'no signed success proof'],
+		['upload-uncertain', 'upload interrupted'],
+		['trigger-timeout', 'Private canary invocation timed out']
+	])('deletes the checker and reads back its absence after %s', async (scenario, expectedError) => {
+		stagingApi(info);
+		let bindings: Record<string, unknown> = {};
+		let uploaded = false;
+		const api = vi.fn(async (path: string, init?: { method?: string; body?: FormData }) => {
+			if (path.endsWith('/workers/subdomain')) return { subdomain: 'fixture' };
+			if (path === `${scriptPath}/settings`) return uploaded ? {} : null;
+			if (path.endsWith('/subdomain')) return { enabled: true, previews_enabled: false };
+			expect(path).toBe(scriptPath);
+			if (init?.method === 'DELETE') {
+				uploaded = false;
+				return;
+			}
+			expect(init?.method).toBe('PUT');
+			const metadata = JSON.parse(String(init?.body?.get('metadata')));
+			expect(metadata.bindings).toContainEqual({
+				name: 'RELEASE_WORKER',
+				type: 'service',
+				service: 'release-target',
+				environment: 'production'
+			});
+			expect(metadata.bindings).toContainEqual({
+				name: 'MCP_CANARY_TOKEN',
+				type: 'secret_text',
+				text: TOKEN
+			});
+			bindings = Object.fromEntries(
+				metadata.bindings.map(({ name, text }: { name: string; text?: string }) => [name, text])
+			);
+			uploaded = true;
+			if (scenario === 'upload-uncertain') throw new Error('upload interrupted');
+		});
+		const fetchTrigger = vi.fn(async (input: string, init: RequestInit) => {
+			const request = new Request(input, init);
+			expect(request.url).toBe(`https://${name}.fixture.workers.dev/check`);
+			expect(request.headers.has('Authorization')).toBe(false);
+			expect(request.headers.get(TRIGGER_HEADER)).not.toContain(TOKEN);
+			if (scenario === 'unsigned') return new Response(null, { status: 204 });
+			if (scenario === 'wrong-proof-version') {
+				const key = await checkerKey(String(bindings.CHECKER_KEY));
+				return new Response(null, {
+					status: 204,
+					headers: { [PROOF_HEADER]: await checkerProof(key, wrongVersion) }
+				});
+			}
+			if (scenario === 'trigger-timeout')
+				throw new DOMException('request timed out', 'TimeoutError');
+			if (scenario === 'wrong-version') served = wrongVersion;
+			return checker.fetch(request, { ...bindings, RELEASE_WORKER: { fetch: bindingFetch } });
+		});
+		const result = runChecker({
+			...fixture,
+			account,
+			name,
+			api,
+			worker: 'release-target',
+			compatibility_date: '2026-11-19',
+			fetch: fetchTrigger as typeof fetch
+		});
+		if (expectedError) await expect(result).rejects.toThrow(expectedError);
+		else await expect(result).resolves.toBeUndefined();
+		if (scenario === 'trigger-timeout') expect(fetchTrigger).toHaveBeenCalledTimes(1);
+		expect(api.mock.calls.slice(-2)).toEqual([
+			[scriptPath, { method: 'DELETE', allowMissingWorker: true }],
+			[`${scriptPath}/settings`, { allowMissingWorker: true }]
+		]);
 	});
 });
 

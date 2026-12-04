@@ -115,17 +115,23 @@ Releases run from `.github/workflows/release.yml`, dispatched manually on `main`
 
 [`tools/release/mcp-release.mjs`](tools/release/mcp-release.mjs) uploads the bundle unchanged with Wrangler,
 turns `workers.dev` and per-version preview URLs off and attaches the Custom Domain. It refuses a hostname
-that another Worker, a DNS record or a matching Workers Route already serves. Every response the smoke test relies on must carry the `Kofra-MCP-Version` header of the version this run
-deployed. The smoke test then checks the public routes and
-`/docs` anonymously. It also checks that anonymous `/mcp` lists only the documentation tools and that an
-invalid bearer is refused. Finally, it runs a canary with a read-only API token (`buckets:read`,
-`usage:read`) of an empty release-smoke fixture workspace. The canary must name that workspace, read buckets
-and usage, and have an out-of-scope call refused. It fails once the token is within 14 days of expiry, so
-rotate it before then.
+that another Worker, a DNS record or a matching Workers Route already serves. The public probes check
+discovery and search anonymously and verify that `/mcp` offers only documentation tools without a bearer.
+
+A temporary checker Worker runs the workspace canary through a private service binding to the release
+Worker. Its short-lived `workers.dev` trigger takes a signed assertion and returns a signed success proof.
+The fixture bearer is a checker Worker secret. The canary verifies the empty fixture workspace's identity,
+reads buckets and usage with the `buckets:read` and `usage:read` scopes, and checks that invalid credentials
+and out-of-scope reads are refused. Rotate the fixture token more than 14 days before expiry. Both probe
+paths verify `Kofra-MCP-Version` against the deployed version. The release deletes the checker, including
+its secrets, and verifies its absence. The checker's trigger expires after five minutes. The hourly test
+Worker sweep deletes orphaned release checkers once they are at least one hour old.
 
 Each GitHub environment (`staging`, `production`, deployable from `main` only) holds `CLOUDFLARE_ACCOUNT_ID`,
 a `CLOUDFLARE_API_TOKEN` with account-level Workers Scripts Write and, on the `kofra.app` zone, Zone Read, DNS Read and Workers Routes Write, `MCP_CANARY_TOKEN`,
-`MCP_CANARY_WORKSPACE`, and the `MCP_HOST` variable.
+`MCP_CANARY_WORKSPACE`, and the `MCP_HOST` variable. The deployment account needs a registered `workers.dev`
+subdomain for the checker trigger. Both environments use the same Workers account so the hourly sweep
+can cover both.
 
 To roll back, run `pnpm exec wrangler rollback <known-good-version-id> --name <worker>` with that environment's
 token, naming `kofra-mcp-docs` or `kofra-mcp-docs-staging` explicitly. Each release log prints the version

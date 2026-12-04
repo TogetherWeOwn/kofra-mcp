@@ -100,7 +100,7 @@ jobs:
     name: Deploy ${{ inputs.target }}
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     environment: ${{ inputs.target }}
     env:
       TARGET: ${{ inputs.target }}
@@ -140,9 +140,25 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: node tools/release/mcp-release.mjs deploy
-      - name: Smoke-test the public routes and the workspace canary
+      - name: Smoke-test the public routes anonymously
         env:
+          RELEASE_VERSION: ${{ steps.deploy.outputs.version }}
+        run: node tools/release/mcp-release.mjs smoke
+      - name: Check the workspace through a private service binding
+        id: canary
+        timeout-minutes: 5
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           MCP_CANARY_TOKEN: ${{ secrets.MCP_CANARY_TOKEN }}
           MCP_CANARY_WORKSPACE: ${{ secrets.MCP_CANARY_WORKSPACE }}
           RELEASE_VERSION: ${{ steps.deploy.outputs.version }}
-        run: node tools/release/mcp-release.mjs smoke
+        run: node tools/release/mcp-release.mjs canary
+      - name: Recover checker cleanup after a failed or cancelled check
+        if: always() && steps.canary.outputs.checker != '' && steps.canary.outcome != 'success'
+        timeout-minutes: 2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RELEASE_CHECKER: ${{ steps.canary.outputs.checker }}
+        run: node tools/release/mcp-release.mjs cleanup

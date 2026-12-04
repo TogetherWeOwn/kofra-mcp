@@ -46,6 +46,18 @@ class ExpiryTests(unittest.TestCase):
                                       lambda *_: False), "PR closed")
         self.assertIsNone(expiry_reason(worker, self.now, lambda _: False, lambda *_: False))
 
+    def test_release_checker_expires_after_one_hour_without_analytics(self):
+        name = "ts-kofra-mcp-releasecanary-checker-" + "0" * 24
+
+        def unexpected_lookup(*_):
+            self.fail("Release checker expiry should only use its creation time")
+
+        fresh = self.worker(name, 0.99, 0)
+        expired = self.worker(name, 1, 0)
+        self.assertIsNone(expiry_reason(fresh, self.now, unexpected_lookup, unexpected_lookup))
+        self.assertEqual(expiry_reason(expired, self.now, unexpected_lookup, unexpected_lookup),
+                         "checker lifetime exceeded")
+
     def test_idle_uses_observed_requests_and_has_a_hard_limit(self):
         name = "ts-kofra-mcp-benchmark-before"
         worker = self.worker(name, 30, 24)
