@@ -17,8 +17,9 @@ In the console, create an S3 access key with read and write access to this bucke
 [`kofra` AWS CLI profile](https://kofra.app/docs/aws-cli#profile). The API token you used for MCP cannot sign
 S3 requests. Enter the S3 secret locally when configuring the profile.
 
-Replace `YOUR_TEST_BUCKET` with your test bucket name and run this in a POSIX shell. Each run uses a fresh
-object key under `onboarding/`.
+Use a recent AWS CLI v2 release. If `put-object` rejects `--if-none-match` as an unknown option, update the
+CLI. Replace `YOUR_TEST_BUCKET` with your test bucket name and run this in a POSIX shell. Each run uses a
+fresh object key under `onboarding/`.
 
 ```sh
 bucket='YOUR_TEST_BUCKET'
@@ -34,4 +35,4 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/kofra-first-object.XXXXXXXX") &&
 
 The final line confirms the downloaded bytes match the local file. If S3 returns `AccessDenied`, check that
 the `kofra` profile uses the S3 key with read and write access to this bucket. Once you're done, remove the
-local files and use an S3 key with delete access to [remove the test object](https://kofra.app/docs/aws-cli#everyday-commands).
+local files and use the same profile to [delete the test object](https://kofra.app/docs/aws-cli#commands).
