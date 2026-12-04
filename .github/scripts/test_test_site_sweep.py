@@ -2,7 +2,7 @@ import datetime as dt
 import unittest
 from unittest.mock import patch
 
-from test_site_sweep import expiry_reason, inventory
+from test_site_sweep import expiry_reason, has_requests, inventory, main
 
 
 class InventoryTests(unittest.TestCase):
@@ -37,16 +37,78 @@ class ExpiryTests(unittest.TestCase):
 
     def test_scopes_expiry_to_this_repos_test_workers(self):
         for name in ("kofra-mcp-docs", "kofra-mcp-docs-staging", "ts-kofra-api-pr14", "ts-kofra-mcp-"):
-            self.assertIsNone(expiry_reason(self.worker(name, 100, 100), self.now, lambda _: True))
+            self.assertIsNone(expiry_reason(self.worker(name, 100, 100), self.now,
+                                            lambda _: True, lambda *_: False))
 
     def test_closed_pr_reaps_a_fresh_worker(self):
         worker = self.worker("ts-kofra-mcp-pr14-after", 1, 1)
-        self.assertEqual(expiry_reason(worker, self.now, lambda n: n == "14"), "PR closed")
-        self.assertIsNone(expiry_reason(worker, self.now, lambda _: False))
+        self.assertEqual(expiry_reason(worker, self.now, lambda n: n == "14",
+                                      lambda *_: False), "PR closed")
+        self.assertIsNone(expiry_reason(worker, self.now, lambda _: False, lambda *_: False))
 
-    def test_open_lanes_expire_by_idle_time_or_lifetime(self):
+    def test_idle_uses_observed_requests_and_has_a_hard_limit(self):
         name = "ts-kofra-mcp-benchmark-before"
-        self.assertEqual(expiry_reason(self.worker(name, 30, 24), self.now, lambda _: False), "idle")
+        worker = self.worker(name, 30, 24)
+        self.assertIsNone(expiry_reason(worker, self.now, lambda _: False, lambda *_: True))
+        self.assertEqual(expiry_reason(worker, self.now, lambda _: False, lambda *_: False), "idle")
         self.assertEqual(
-            expiry_reason(self.worker(name, 72, 1), self.now, lambda _: False), "lifetime exceeded"
+            expiry_reason(self.worker(name, 72, 1), self.now, lambda _: False, lambda *_: True),
+            "lifetime exceeded",
         )
+
+    @patch("test_site_sweep.request", return_value=(200, {"data": {"viewer": {"accounts": []}}}))
+    def test_missing_analytics_does_not_count_as_idle(self, request):
+        with self.assertRaisesRegex(RuntimeError, "Worker analytics unavailable"):
+            has_requests("account", "token", "ts-kofra-mcp-benchmark-before", self.now, self.now)
+
+
+@patch.dict("os.environ", {
+    "CLOUDFLARE_ACCOUNT_ID": "account", "CLOUDFLARE_API_TOKEN": "fixture",
+    "GITHUB_REPOSITORY": "example/example", "GITHUB_TOKEN": "fixture",
+})
+class SweepTests(unittest.TestCase):
+    def expired_worker(self):
+        created = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=80)).isoformat()
+        return {"id": "ts-kofra-mcp-benchmark-before", "created_on": created, "modified_on": created}
+
+    @patch("test_site_sweep.request")
+    @patch("test_site_sweep.inventory")
+    def test_keeps_a_worker_updated_after_it_was_selected(self, inventory, request):
+        expired = self.expired_worker()
+        updated = {**expired, "modified_on": dt.datetime.now(dt.timezone.utc).isoformat()}
+        inventory.side_effect = [[], [expired], [updated]]
+        self.assertEqual(main(), 0)
+        request.assert_not_called()
+
+    @patch("test_site_sweep.request")
+    @patch("test_site_sweep.inventory")
+    def test_domain_attached_after_selection_stops_deletion(self, inventory, request):
+        worker = self.expired_worker()
+        inventory.side_effect = [[], [worker], [worker], [{"service": worker["id"]}]]
+        with self.assertRaisesRegex(RuntimeError, "custom domain"):
+            main()
+        request.assert_not_called()
+
+    @patch("test_site_sweep.request", return_value=(200, {"success": True}))
+    @patch("test_site_sweep.inventory")
+    def test_deletes_a_still_expired_worker_without_a_domain(self, inventory, request):
+        worker = self.expired_worker()
+        inventory.side_effect = [[], [worker], [worker], []]
+        with patch("sys.stdout"):
+            self.assertEqual(main(), 0)
+        request.assert_called_once_with(
+            "DELETE", "https://api.cloudflare.com/client/v4/accounts/account/workers/scripts/"
+            "ts-kofra-mcp-benchmark-before", "fixture",
+        )
+
+    @patch("test_site_sweep.request", return_value=(503, {}))
+    @patch("test_site_sweep.inventory")
+    def test_pr_lookup_failure_is_reported_without_deleting_the_worker(self, inventory, request):
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        inventory.side_effect = [[], [{
+            "id": "ts-kofra-mcp-pr14-after", "created_on": now, "modified_on": now,
+        }]]
+        with patch("sys.stderr"):
+            self.assertEqual(main(), 1)
+        request.assert_called_once_with("GET", "https://api.github.com/repos/example/example/pulls/14",
+                                        "fixture")
