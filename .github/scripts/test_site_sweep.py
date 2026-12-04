@@ -10,6 +10,7 @@ import urllib.request
 
 PREFIX = "ts-kofra-mcp-"
 SITE = re.compile(r"ts-kofra-mcp-([a-z0-9]+)(?:-[a-z0-9]+)*")
+RELEASE_CHECKER = re.compile(r"ts-kofra-mcp-releasecanary-checker-[0-9a-f]{24}")
 API = "https://api.cloudflare.com/client/v4"
 TRAFFIC_QUERY = """
 query($account: String!, $worker: String!, $start: Time!, $end: Time!) {
@@ -75,6 +76,8 @@ def expiry_reason(worker, now, pr_closed, active):
     if not match:
         return None
     created = dt.datetime.fromisoformat(worker["created_on"])
+    if RELEASE_CHECKER.fullmatch(worker["id"]):
+        return "checker lifetime exceeded" if now - created >= dt.timedelta(hours=1) else None
     if now - created >= dt.timedelta(hours=72):
         return "lifetime exceeded"
     pr = re.fullmatch(r"pr([1-9][0-9]*)", match[1])

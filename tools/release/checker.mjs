@@ -9,15 +9,15 @@ import {
 	TRIGGER_HEADER,
 	TRIGGER_PATH
 } from './canary-worker.mjs';
-import { check, validateFixture, VERSION_ID } from './smoke-checks.mjs';
+import { check, ReleaseError, validateFixture, VERSION_ID } from './smoke-checks.mjs';
 
-const CHECKER_PREFIX = 'ts-kofra-mcp-releasecanary-';
-const CHECKER_NAME = /^ts-kofra-mcp-(?:releasecanary|pr[1-9][0-9]*)-checker-[0-9a-f]{24}$/;
+const CHECKER_PREFIX = 'ts-kofra-mcp-releasecanary-checker-';
+const CHECKER_NAME = /^ts-kofra-mcp-releasecanary-checker-[0-9a-f]{24}$/;
 const MODULES = ['canary-worker.mjs', 'smoke-checks.mjs'];
 const CHECKER_WINDOW_MS = 5 * 60_000;
 
 export function newCheckerName() {
-	return `${CHECKER_PREFIX}checker-${randomBytes(12).toString('hex')}`;
+	return `${CHECKER_PREFIX}${randomBytes(12).toString('hex')}`;
 }
 
 function checkerPath(account, name) {
@@ -87,7 +87,7 @@ export async function runChecker({
 	const secret = randomBytes(32).toString('base64');
 	const key = await checkerKey(secret);
 	const trigger = await checkerTrigger(key);
-	const proof = await checkerProof(key);
+	const proof = await checkerProof(key, version);
 	const form = checkerUpload({ worker, compatibility_date, token, workspace, version, secret });
 	check(
 		(await api(`${path}/settings`, { allowMissingWorker: true })) === null,
@@ -116,7 +116,12 @@ export async function runChecker({
 				headers: { [TRIGGER_HEADER]: trigger },
 				redirect: 'manual',
 				signal: AbortSignal.timeout(100_000)
-			}).catch(() => undefined);
+			}).catch((error) => {
+				// The checker may already be running. Do not retry an invocation that timed out.
+				if (error?.name === 'TimeoutError')
+					throw new ReleaseError('Private canary invocation timed out');
+				return undefined;
+			});
 			await response?.body?.cancel();
 			if (response && response.status !== 404) {
 				check(

@@ -100,7 +100,7 @@ jobs:
     name: Deploy ${{ inputs.target }}
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     environment: ${{ inputs.target }}
     env:
       TARGET: ${{ inputs.target }}
@@ -156,6 +156,7 @@ jobs:
         run: node tools/release/mcp-release.mjs canary
       - name: Recover checker cleanup after a failed or cancelled check
         if: always() && steps.canary.outputs.checker != '' && steps.canary.outcome != 'success'
+        timeout-minutes: 2
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

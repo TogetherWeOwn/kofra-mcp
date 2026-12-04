@@ -124,12 +124,14 @@ The fixture bearer is a checker Worker secret. The canary verifies the empty fix
 reads buckets and usage with the `buckets:read` and `usage:read` scopes, and checks that invalid credentials
 and out-of-scope reads are refused. Rotate the fixture token more than 14 days before expiry. Both probe
 paths verify `Kofra-MCP-Version` against the deployed version. The release deletes the checker, including
-its secrets, and verifies its absence. The hourly test Worker sweep backs up release cleanup.
+its secrets, and verifies its absence. The checker's trigger expires after five minutes. The hourly test
+Worker sweep deletes orphaned release checkers once they are at least one hour old.
 
 Each GitHub environment (`staging`, `production`, deployable from `main` only) holds `CLOUDFLARE_ACCOUNT_ID`,
 a `CLOUDFLARE_API_TOKEN` with account-level Workers Scripts Write and, on the `kofra.app` zone, Zone Read, DNS Read and Workers Routes Write, `MCP_CANARY_TOKEN`,
 `MCP_CANARY_WORKSPACE`, and the `MCP_HOST` variable. The deployment account needs a registered `workers.dev`
-subdomain for the checker trigger.
+subdomain for the checker trigger. Both environments use the same Workers account so the hourly sweep
+can cover both.
 
 To roll back, run `pnpm exec wrangler rollback <known-good-version-id> --name <worker>` with that environment's
 token, naming `kofra-mcp-docs` or `kofra-mcp-docs-staging` explicitly. Each release log prints the version

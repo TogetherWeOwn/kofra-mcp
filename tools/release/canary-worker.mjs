@@ -20,8 +20,10 @@ export async function checkerTrigger(key) {
 	return encode(await crypto.subtle.sign('HMAC', key, encoder.encode(TRIGGER_CONTEXT)));
 }
 
-export async function checkerProof(key) {
-	return encode(await crypto.subtle.sign('HMAC', key, encoder.encode(PROOF_CONTEXT)));
+export async function checkerProof(key, version) {
+	return encode(
+		await crypto.subtle.sign('HMAC', key, encoder.encode(`${PROOF_CONTEXT}:${version}`))
+	);
 }
 
 function reply(status, headers) {
@@ -53,7 +55,7 @@ export default {
 				},
 				(input, init) => env.RELEASE_WORKER.fetch(new Request(input, init))
 			);
-			return reply(204, { [PROOF_HEADER]: await checkerProof(key) });
+			return reply(204, { [PROOF_HEADER]: await checkerProof(key, env.RELEASE_VERSION) });
 		} catch {
 			// The trigger receives only a status and never receives upstream data or errors.
 			return reply(500);

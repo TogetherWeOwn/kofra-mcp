@@ -11,10 +11,12 @@ import {
 import { checkCanary, readMcpReply } from '../tools/release/smoke-checks.mjs';
 import checker, {
 	checkerKey,
+	checkerProof,
 	checkerTrigger,
+	PROOF_HEADER,
 	TRIGGER_HEADER
 } from '../tools/release/canary-worker.mjs';
-import { runChecker } from '../tools/release/checker.mjs';
+import { deleteChecker, runChecker } from '../tools/release/checker.mjs';
 import { call } from './helpers';
 
 const HOST = 'mcp-staging.kofra.app';
@@ -207,6 +209,15 @@ describe('checker lifecycle', () => {
 	const account = '0'.repeat(32);
 	const name = `ts-kofra-mcp-releasecanary-checker-${'0'.repeat(24)}`;
 	const scriptPath = `/accounts/${account}/workers/scripts/${name}`;
+	const wrongVersion = '11111111-2222-4333-8444-555555555555';
+
+	it('does not delete a PR test Worker', async () => {
+		const api = vi.fn();
+		await expect(
+			deleteChecker(api, account, name.replace('releasecanary', 'pr11'))
+		).rejects.toThrow('Invalid release checker name');
+		expect(api).not.toHaveBeenCalled();
+	});
 
 	it('requires a valid trigger within the checker lifetime', async () => {
 		const fetch = vi.fn();
@@ -226,69 +237,80 @@ describe('checker lifecycle', () => {
 		expect(fetch).not.toHaveBeenCalled();
 	});
 
-	it.each(['pass', 'wrong-version', 'unsigned', 'upload-uncertain'])(
-		'deletes the checker and reads back its absence after %s',
-		async (scenario) => {
-			stagingApi(info);
-			let bindings: Record<string, unknown> = {};
-			let uploaded = false;
-			const api = vi.fn(async (path: string, init?: { method?: string; body?: FormData }) => {
-				if (path.endsWith('/workers/subdomain')) return { subdomain: 'fixture' };
-				if (path === `${scriptPath}/settings`) return uploaded ? {} : null;
-				if (path.endsWith('/subdomain')) return { enabled: true, previews_enabled: false };
-				expect(path).toBe(scriptPath);
-				if (init?.method === 'DELETE') {
-					uploaded = false;
-					return;
-				}
-				expect(init?.method).toBe('PUT');
-				const metadata = JSON.parse(String(init?.body?.get('metadata')));
-				expect(metadata.bindings).toContainEqual({
-					name: 'RELEASE_WORKER',
-					type: 'service',
-					service: 'release-target',
-					environment: 'production'
-				});
-				expect(metadata.bindings).toContainEqual({
-					name: 'MCP_CANARY_TOKEN',
-					type: 'secret_text',
-					text: TOKEN
-				});
-				bindings = Object.fromEntries(
-					metadata.bindings.map(({ name, text }: { name: string; text?: string }) => [name, text])
-				);
-				uploaded = true;
-				if (scenario === 'upload-uncertain') throw new Error('upload interrupted');
+	it.each([
+		['pass', null],
+		['wrong-version', 'no signed success proof'],
+		['wrong-proof-version', 'no signed success proof'],
+		['unsigned', 'no signed success proof'],
+		['upload-uncertain', 'upload interrupted'],
+		['trigger-timeout', 'Private canary invocation timed out']
+	])('deletes the checker and reads back its absence after %s', async (scenario, expectedError) => {
+		stagingApi(info);
+		let bindings: Record<string, unknown> = {};
+		let uploaded = false;
+		const api = vi.fn(async (path: string, init?: { method?: string; body?: FormData }) => {
+			if (path.endsWith('/workers/subdomain')) return { subdomain: 'fixture' };
+			if (path === `${scriptPath}/settings`) return uploaded ? {} : null;
+			if (path.endsWith('/subdomain')) return { enabled: true, previews_enabled: false };
+			expect(path).toBe(scriptPath);
+			if (init?.method === 'DELETE') {
+				uploaded = false;
+				return;
+			}
+			expect(init?.method).toBe('PUT');
+			const metadata = JSON.parse(String(init?.body?.get('metadata')));
+			expect(metadata.bindings).toContainEqual({
+				name: 'RELEASE_WORKER',
+				type: 'service',
+				service: 'release-target',
+				environment: 'production'
 			});
-			const fetchTrigger = async (input: string, init: RequestInit) => {
-				const request = new Request(input, init);
-				expect(request.url).toBe(`https://${name}.fixture.workers.dev/check`);
-				expect(request.headers.has('Authorization')).toBe(false);
-				expect(request.headers.get(TRIGGER_HEADER)).not.toContain(TOKEN);
-				if (scenario === 'unsigned') return new Response(null, { status: 204 });
-				if (scenario === 'wrong-version') served = '11111111-2222-4333-8444-555555555555';
-				return checker.fetch(request, { ...bindings, RELEASE_WORKER: { fetch: bindingFetch } });
-			};
-			const result = runChecker({
-				...fixture,
-				account,
-				name,
-				api,
-				worker: 'release-target',
-				compatibility_date: '2026-11-19',
-				fetch: fetchTrigger as typeof fetch
+			expect(metadata.bindings).toContainEqual({
+				name: 'MCP_CANARY_TOKEN',
+				type: 'secret_text',
+				text: TOKEN
 			});
-			if (scenario === 'pass') await expect(result).resolves.toBeUndefined();
-			else
-				await expect(result).rejects.toThrow(
-					scenario === 'upload-uncertain' ? 'upload interrupted' : 'no signed success proof'
-				);
-			expect(api.mock.calls.slice(-2)).toEqual([
-				[scriptPath, { method: 'DELETE', allowMissingWorker: true }],
-				[`${scriptPath}/settings`, { allowMissingWorker: true }]
-			]);
-		}
-	);
+			bindings = Object.fromEntries(
+				metadata.bindings.map(({ name, text }: { name: string; text?: string }) => [name, text])
+			);
+			uploaded = true;
+			if (scenario === 'upload-uncertain') throw new Error('upload interrupted');
+		});
+		const fetchTrigger = vi.fn(async (input: string, init: RequestInit) => {
+			const request = new Request(input, init);
+			expect(request.url).toBe(`https://${name}.fixture.workers.dev/check`);
+			expect(request.headers.has('Authorization')).toBe(false);
+			expect(request.headers.get(TRIGGER_HEADER)).not.toContain(TOKEN);
+			if (scenario === 'unsigned') return new Response(null, { status: 204 });
+			if (scenario === 'wrong-proof-version') {
+				const key = await checkerKey(String(bindings.CHECKER_KEY));
+				return new Response(null, {
+					status: 204,
+					headers: { [PROOF_HEADER]: await checkerProof(key, wrongVersion) }
+				});
+			}
+			if (scenario === 'trigger-timeout')
+				throw new DOMException('request timed out', 'TimeoutError');
+			if (scenario === 'wrong-version') served = wrongVersion;
+			return checker.fetch(request, { ...bindings, RELEASE_WORKER: { fetch: bindingFetch } });
+		});
+		const result = runChecker({
+			...fixture,
+			account,
+			name,
+			api,
+			worker: 'release-target',
+			compatibility_date: '2026-11-19',
+			fetch: fetchTrigger as typeof fetch
+		});
+		if (expectedError) await expect(result).rejects.toThrow(expectedError);
+		else await expect(result).resolves.toBeUndefined();
+		if (scenario === 'trigger-timeout') expect(fetchTrigger).toHaveBeenCalledTimes(1);
+		expect(api.mock.calls.slice(-2)).toEqual([
+			[scriptPath, { method: 'DELETE', allowMissingWorker: true }],
+			[`${scriptPath}/settings`, { allowMissingWorker: true }]
+		]);
+	});
 });
 
 describe('route guard', () => {
