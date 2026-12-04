@@ -36,3 +36,7 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/kofra-first-object.XXXXXXXX") &&
 The final line confirms the downloaded bytes match the local file. If S3 returns `AccessDenied`, check that
 the `kofra` profile uses the S3 key with read and write access to this bucket. Once you're done, remove the
 local files and use the same profile to [delete the test object](https://kofra.app/docs/aws-cli#commands).
+
+If you're bringing data from another provider, follow
+[Migrate existing data to Kofra](https://mcp.kofra.app/docs/migrate-to-kofra.md) to check a destination
+bucket and verify a pilot copy.
