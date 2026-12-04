@@ -41,6 +41,9 @@ Both tools only read. They never change anything and never fetch other sites.
 - "What does the Kofra error `idempotency_key_reused` mean, and how do I fix it?"
 - "Which scopes does an API token need to list access keys?"
 
+To go from an agent's bucket check to a verified S3 upload, follow
+[Upload your first object](https://mcp.kofra.app/docs/first-object.md).
+
 ## Workspace management
 
 Create a scoped API token in the Kofra console. Set `KOFRA_API_TOKEN` in the environment that launches

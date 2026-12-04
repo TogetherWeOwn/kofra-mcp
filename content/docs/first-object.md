@@ -1,0 +1,38 @@
+# Upload your first object
+
+Use Kofra MCP to check your workspace and bucket, then upload and read back a small test file with the AWS CLI.
+
+## Check the bucket with MCP
+
+In the [Kofra console](https://console.kofra.app), select your workspace and create a test bucket. Connect your
+agent to `/mcp` using an API token with `buckets:read` for that bucket. Follow the
+[workspace connection instructions](https://mcp.kofra.app/docs/ai-agents.md#workspace-management).
+
+Ask the agent to call `whoami` and `bucket_get` for the test bucket. Check the `workspace_id` from `whoami`
+and the bucket name from `bucket_get` before uploading. Keep the token in the client's configuration and out of chat.
+
+## Upload and verify with the AWS CLI
+
+In the console, create an S3 access key with read and write access to this bucket. Use that key in the
+[`kofra` AWS CLI profile](https://kofra.app/docs/aws-cli#profile). The API token you used for MCP cannot sign
+S3 requests. Enter the S3 secret locally when configuring the profile.
+
+Use a recent AWS CLI v2 release. If `put-object` rejects `--if-none-match` as an unknown option, update the
+CLI. Replace `YOUR_TEST_BUCKET` with your test bucket name and run this in a POSIX shell. Each run uses a
+fresh object key under `onboarding/`.
+
+```sh
+bucket='YOUR_TEST_BUCKET'
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/kofra-first-object.XXXXXXXX") &&
+  key="onboarding/${scratch##*/}.txt" &&
+  printf 'Hello from Kofra\n' > "$scratch/upload.txt" &&
+  aws s3api put-object --no-cli-pager --profile kofra --bucket "$bucket" --key "$key" \
+    --if-none-match '*' --body "$scratch/upload.txt" &&
+  aws s3api get-object --no-cli-pager --profile kofra --bucket "$bucket" --key "$key" "$scratch/download.txt" &&
+  cmp "$scratch/upload.txt" "$scratch/download.txt" &&
+  printf 'Verified s3://%s/%s\n' "$bucket" "$key"
+```
+
+The final line confirms the downloaded bytes match the local file. If S3 returns `AccessDenied`, check that
+the `kofra` profile uses the S3 key with read and write access to this bucket. Once you're done, remove the
+local files and use the same profile to [delete the test object](https://kofra.app/docs/aws-cli#commands).
