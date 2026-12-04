@@ -1,0 +1,137 @@
+import { randomBytes } from 'node:crypto';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+	checkerKey,
+	checkerProof,
+	checkerTrigger,
+	PROOF_HEADER,
+	TRIGGER_HEADER,
+	TRIGGER_PATH
+} from './canary-worker.mjs';
+import { check, validateFixture, VERSION_ID } from './smoke-checks.mjs';
+
+const CHECKER_PREFIX = 'ts-kofra-mcp-releasecanary-';
+const CHECKER_NAME = /^ts-kofra-mcp-(?:releasecanary|pr[1-9][0-9]*)-checker-[0-9a-f]{24}$/;
+const MODULES = ['canary-worker.mjs', 'smoke-checks.mjs'];
+const CHECKER_WINDOW_MS = 5 * 60_000;
+
+export function newCheckerName() {
+	return `${CHECKER_PREFIX}checker-${randomBytes(12).toString('hex')}`;
+}
+
+function checkerPath(account, name) {
+	check(CHECKER_NAME.test(name), 'Invalid release checker name');
+	return `/accounts/${account}/workers/scripts/${name}`;
+}
+
+export async function deleteChecker(api, account, name) {
+	const path = checkerPath(account, name);
+	await api(path, { method: 'DELETE', allowMissingWorker: true });
+	const settings = await api(`${path}/settings`, { allowMissingWorker: true });
+	check(settings === null, 'The release checker still exists after deletion');
+	console.log(`Deleted release checker ${name} and verified its absence.`);
+}
+
+function checkerUpload({ worker, compatibility_date, token, workspace, version, secret }) {
+	const form = new FormData();
+	form.set(
+		'metadata',
+		JSON.stringify({
+			main_module: 'canary-worker.mjs',
+			compatibility_date,
+			observability: { enabled: false },
+			bindings: [
+				{ name: 'RELEASE_WORKER', type: 'service', service: worker, environment: 'production' },
+				{ name: 'CHECKER_KEY', type: 'secret_text', text: secret },
+				{ name: 'MCP_CANARY_TOKEN', type: 'secret_text', text: token },
+				{ name: 'MCP_CANARY_WORKSPACE', type: 'secret_text', text: workspace },
+				{ name: 'RELEASE_VERSION', type: 'plain_text', text: version },
+				{
+					name: 'CHECKER_EXPIRES_AT',
+					type: 'plain_text',
+					text: String(Date.now() + CHECKER_WINDOW_MS)
+				}
+			]
+		})
+	);
+	for (const name of MODULES) {
+		const bytes = readFileSync(new URL(name, import.meta.url));
+		form.set(name, new Blob([bytes], { type: 'application/javascript+module' }), name);
+	}
+	return form;
+}
+
+export async function runChecker({
+	api,
+	account,
+	worker,
+	name = newCheckerName(),
+	compatibility_date,
+	version,
+	token,
+	workspace,
+	output = '',
+	fetch = globalThis.fetch,
+	waitMs = 90_000
+}) {
+	validateFixture(token, workspace);
+	check(VERSION_ID.test(version), 'RELEASE_VERSION is missing or invalid');
+	const path = checkerPath(account, name);
+	const { subdomain } = await api(`/accounts/${account}/workers/subdomain`);
+	check(
+		/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(subdomain ?? ''),
+		'The account has no workers.dev subdomain'
+	);
+	const url = `https://${name}.${subdomain}.workers.dev${TRIGGER_PATH}`;
+	const secret = randomBytes(32).toString('base64');
+	const key = await checkerKey(secret);
+	const trigger = await checkerTrigger(key);
+	const proof = await checkerProof(key);
+	const form = checkerUpload({ worker, compatibility_date, token, workspace, version, secret });
+	check(
+		(await api(`${path}/settings`, { allowMissingWorker: true })) === null,
+		'The release checker name already exists'
+	);
+	// Record the name before upload so the workflow can recover from a stopped process or an uncertain upload.
+	if (output) appendFileSync(output, `checker=${name}\n`);
+
+	try {
+		await api(path, { method: 'PUT', body: form });
+		await api(`${path}/subdomain`, {
+			method: 'POST',
+			body: { enabled: true, previews_enabled: false }
+		});
+		const enabled = await api(`${path}/subdomain`);
+		check(
+			enabled.enabled === true && enabled.previews_enabled === false,
+			'The checker workers.dev settings did not match'
+		);
+
+		const deadline = Date.now() + waitMs;
+		for (;;) {
+			// Only this trigger assertion reaches workers.dev. The fixture bearer stays in the Worker secret.
+			const response = await fetch(url, {
+				method: 'POST',
+				headers: { [TRIGGER_HEADER]: trigger },
+				redirect: 'manual',
+				signal: AbortSignal.timeout(100_000)
+			}).catch(() => undefined);
+			await response?.body?.cancel();
+			if (response && response.status !== 404) {
+				check(
+					response.status === 204 && response.headers.get(PROOF_HEADER) === proof,
+					'Private canary failed or returned no signed success proof'
+				);
+				break;
+			}
+			check(Date.now() < deadline, 'The release checker did not start serving');
+			await delay(5_000);
+		}
+		console.log(
+			'Private canary: fixture identity, bucket and usage reads, invalid bearer and scope refusal verified.'
+		);
+	} finally {
+		await deleteChecker(api, account, name);
+	}
+}
