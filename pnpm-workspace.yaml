@@ -7,5 +7,5 @@ onlyBuiltDependencies:
 engineStrict: true
 
 overrides:
-  # GHSA-37g9-w4hg-h9qr affects the version pinned by this Miniflare release.
-  'miniflare@5.20261119.0-beta>ws': 8.23.0
+  # Patch the affected pin in both direct and Wrangler-managed Miniflare installs.
+  'miniflare>ws@8.21.0': 8.23.0 # GHSA-37g9-w4hg-h9qr
