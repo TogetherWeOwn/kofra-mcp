@@ -85,6 +85,57 @@ const readOutput = z.object({
 
 export const docUri = (slug: string) => `kofra://docs/${slug}`;
 
+function publicResource(
+	name: string,
+	uri: string,
+	metadata: { title: string; description: string; mimeType: string },
+	text: string
+) {
+	const config = { ...metadata, cacheHint: PUBLIC_HOUR };
+	const read = async () => ({ contents: [{ uri, mimeType: metadata.mimeType, text }] });
+	return (server: McpServer) => server.registerResource(name, uri, config, read);
+}
+
+// Prepare resources on the first MCP call. Static HTTP routes can serve without this work.
+function preparePublicResources() {
+	return [
+		...content.pages.map((page) =>
+			publicResource(
+				`docs/${page.slug}`,
+				docUri(page.slug),
+				{ title: page.title, description: page.description, mimeType: 'text/markdown' },
+				page.text
+			)
+		),
+		publicResource(
+			'openapi',
+			'kofra://openapi',
+			{
+				title: 'Kofra API contract (OpenAPI 3.1)',
+				description: 'The OpenAPI 3.1 description of the Kofra API.',
+				mimeType: 'application/json'
+			},
+			content.openapi
+		),
+		...[...errorsByCode.values()]
+			.sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
+			.map((entry) =>
+				publicResource(
+					`errors/${entry.code}`,
+					`kofra://errors/${entry.code}`,
+					{
+						title: entry.title,
+						description: `Error catalogue entry for \`${entry.code}\` (HTTP ${entry.status}).`,
+						mimeType: 'application/json'
+					},
+					`${JSON.stringify(entry, null, 2)}\n`
+				)
+			)
+	];
+}
+
+let publicResources: ReturnType<typeof preparePublicResources> | undefined;
+
 const failure = (text: string): CallToolResult => ({
 	content: [{ type: 'text', text }],
 	isError: true
@@ -178,53 +229,8 @@ export function createServer(token?: string, apiOrigin?: string): McpServer {
 
 	if (token) registerManagementTools(server, token, apiOrigin);
 
-	// Resources, in a fixed order: docs pages by slug, the contract, errors by code.
-	for (const page of content.pages) {
-		const uri = docUri(page.slug);
-		server.registerResource(
-			`docs/${page.slug}`,
-			uri,
-			{
-				title: page.title,
-				description: page.description,
-				mimeType: 'text/markdown',
-				cacheHint: PUBLIC_HOUR
-			},
-			async () => ({ contents: [{ uri, mimeType: 'text/markdown', text: page.text }] })
-		);
-	}
-
-	server.registerResource(
-		'openapi',
-		'kofra://openapi',
-		{
-			title: 'Kofra API contract (OpenAPI 3.1)',
-			description: 'The OpenAPI 3.1 description of the Kofra API.',
-			mimeType: 'application/json',
-			cacheHint: PUBLIC_HOUR
-		},
-		async () => ({
-			contents: [{ uri: 'kofra://openapi', mimeType: 'application/json', text: content.openapi }]
-		})
-	);
-
-	for (const code of [...errorsByCode.keys()].sort()) {
-		const entry = errorsByCode.get(code);
-		if (!entry) continue;
-		const uri = `kofra://errors/${code}`;
-		const text = `${JSON.stringify(entry, null, 2)}\n`;
-		server.registerResource(
-			`errors/${code}`,
-			uri,
-			{
-				title: entry.title,
-				description: `Error catalogue entry for \`${code}\` (HTTP ${entry.status}).`,
-				mimeType: 'application/json',
-				cacheHint: PUBLIC_HOUR
-			},
-			async () => ({ contents: [{ uri, mimeType: 'application/json', text }] })
-		);
-	}
+	publicResources ??= preparePublicResources();
+	for (const register of publicResources) register(server);
 
 	return server;
 }
