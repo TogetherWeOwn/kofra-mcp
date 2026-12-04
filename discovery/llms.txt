@@ -5,6 +5,7 @@
 ## Guides
 
 - [AI agents](https://mcp.kofra.app/docs/ai-agents.md): Connect an AI client to Kofra MCP to search these docs, read the API reference, or manage your workspace with a scoped API token. Documentation is available without a token.
+- [Upload your first object](https://mcp.kofra.app/docs/first-object.md): Use Kofra MCP to check your workspace and bucket, then upload and read back a small test file with the AWS CLI.
 - [Kofra API conventions](https://mcp.kofra.app/docs/overview.md): The Kofra API manages a storage workspace: buckets, S3 access keys, usage, the account's state and its event feed. Object data never goes through this API; read and write objects through the S3 end...
 
 ## API reference
