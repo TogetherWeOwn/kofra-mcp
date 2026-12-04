@@ -81,8 +81,9 @@ address the token permits. [Local stdio setup](https://github.com/TogetherWeOwn/
    `{"start_date":"2026-11-01","end_date":"2026-11-01"}` and replace both dates with the day you want.
    An empty `data` array with `next_cursor: null` means the range has no usage rows.
 
-If the client lists only `docs_search` and `docs_read`, check that it uses `/mcp` and sends the bearer
-header on every request. If `usage_get` returns `insufficient_scope`, run `whoami` again to check the
+If the client lists only `docs_search` and `docs_read`, check that the remote connection uses `/mcp`
+and sends the bearer header on every request. For local stdio, check that `KOFRA_API_TOKEN` is set
+in the server process. If `usage_get` returns `insufficient_scope`, run `whoami` again to check the
 workspace and the token's effective scopes.
 
 ### Workspace tools
