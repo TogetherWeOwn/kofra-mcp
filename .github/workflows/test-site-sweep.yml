@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pull-requests: read
+  contents: read # Check out the sweep script and tests.
+  pull-requests: read # Read the PR state for a test Worker's owner tag.
 
 concurrency:
   group: mcp-test-site-sweep
@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   sweep:
+    name: Sweep expired test Workers
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
