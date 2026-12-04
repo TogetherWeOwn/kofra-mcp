@@ -11,15 +11,16 @@ create an empty destination bucket. Connect your agent to `/mcp` with an API tok
 [workspace connection instructions](https://mcp.kofra.app/docs/ai-agents.md#workspace-management).
 
 Ask your agent to call `whoami` and `bucket_get` for the destination bucket. Compare the returned
-`workspace_id` and bucket name with the console, and check that the bucket is empty. Resolve any
+`workspace_id` and bucket name with the console, and check that `object_count` is zero. Resolve any
 mismatch or access error before preparing a transfer.
 
 ## Pilot the copy locally
 
 Choose your source in [Switch to Kofra](https://kofra.app/docs/migrate.md) for the provider's setup
-and copy commands. Use read access on the source and a separate Kofra S3 access key scoped to list,
-write and read objects in the destination bucket. Configure both sets of credentials locally and
-keep them out of agent chat. The MCP token is for the workspace check.
+and copy commands. Use read access on the source and a separate Kofra S3 access key with a
+`read_write` grant for only the destination bucket. That grant also allows object deletion.
+Configure both sets of credentials locally and keep them out of agent chat. The MCP token is for
+the workspace check.
 
 1. Pick a small source prefix for the pilot. Use the same prefix at the destination and check
    both bucket paths. Review any source download and request charges.
