@@ -82,10 +82,8 @@ address the token permits. [Local stdio setup](https://github.com/TogetherWeOwn/
    Kofra keeps daily usage rows for 400 days. On the first call, `data: []` with `next_cursor: null`
    means no retained rows match the requested dates.
 
-If the client lists only `docs_search` and `docs_read`, check that the remote connection uses `/mcp`
-and sends the bearer header on every request. For local stdio, check that `KOFRA_API_TOKEN` is set
-in the server process. If `usage_get` returns `insufficient_scope`, run `whoami` again to check the
-workspace and the token's effective scopes.
+If workspace tools are missing or a call fails,
+[troubleshoot your first Kofra MCP call](https://mcp.kofra.app/docs/first-call.md).
 
 ### Workspace tools
 
