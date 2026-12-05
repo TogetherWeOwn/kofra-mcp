@@ -10,6 +10,7 @@ import { content, errorsByCode, pagesBySlug } from './content';
 import { registerManagementTools } from './management';
 import { capUtf8, stripControls } from './sanitize';
 import { search } from './search';
+import { cacheToolSchema } from './tool-schema';
 
 export const SERVER_NAME = 'kofra-docs';
 export const SERVER_VERSION = '0.1.0';
@@ -101,6 +102,15 @@ const readOutput = z.object({
 	text: z.string(),
 	truncated: z.boolean().describe('True when the page was cut at 1 MiB.')
 });
+
+const searchSchemas = {
+	inputSchema: cacheToolSchema(searchInput),
+	outputSchema: cacheToolSchema(searchOutput)
+};
+const readSchemas = {
+	inputSchema: cacheToolSchema(readInput),
+	outputSchema: cacheToolSchema(readOutput)
+};
 
 export const docUri = (slug: string) => `${DOC_URI_PREFIX}${slug}`;
 
@@ -216,8 +226,7 @@ export function createServer(workspace?: {
 		{
 			title: 'Search the Kofra documentation',
 			description: SEARCH_DESCRIPTION,
-			inputSchema: searchInput,
-			outputSchema: searchOutput,
+			...searchSchemas,
 			annotations: { title: 'Search the Kofra documentation', ...READ_ONLY }
 		},
 		async ({ query, limit }) => {
@@ -254,8 +263,7 @@ export function createServer(workspace?: {
 		{
 			title: 'Read a Kofra documentation page',
 			description: READ_DESCRIPTION,
-			inputSchema: readInput,
-			outputSchema: readOutput,
+			...readSchemas,
 			annotations: { title: 'Read a Kofra documentation page', ...READ_ONLY }
 		},
 		async ({ slug }) => {
