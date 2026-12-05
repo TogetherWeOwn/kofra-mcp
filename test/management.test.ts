@@ -288,14 +288,13 @@ describe('management tool execution', () => {
 		}
 	});
 
-	it('reads current usage in one scoped GET and keeps nulls, zero and optional measurement flags', async () => {
+	it('reads current usage in one scoped GET and preserves reported limits, nulls and zero', async () => {
 		const snapshot = {
 			...USAGE,
-			storage_limit_bytes: 1024,
-			storage_remaining_bytes: 0,
-			upload_24h: { ...USAGE.upload_24h, measured: true },
-			downloads: { ...USAGE.downloads, measured: false },
-			open_uploads: { ...USAGE.open_uploads, measured: true }
+			storage_limit_bytes: 512,
+			over_limit: { since: DATE, deadline_at: null },
+			upload_24h: { ...USAGE.upload_24h, limit_bytes: null, remaining_bytes: null },
+			downloads: { ...USAGE.downloads, allowance_bytes: 4096 }
 		};
 		const requests = upstream((request) => {
 			if (request.headers.get('Authorization') !== AUTH) return problem(403, 'insufficient_scope');

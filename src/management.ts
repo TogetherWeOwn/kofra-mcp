@@ -117,23 +117,20 @@ const currentUsage = z.object({
 	stored_bytes: count,
 	object_count: count,
 	storage_limit_bytes: count.nullable(),
-	storage_remaining_bytes: count.optional(),
 	over_limit: z.object({ since: timestamp, deadline_at: timestamp.nullable() }).nullable(),
 	upload_24h: z.object({
-		measured: z.boolean().optional(),
 		limit_bytes: count.nullable(),
 		used_bytes: count,
 		remaining_bytes: count.nullable(),
 		resets_at: timestamp
 	}),
 	downloads: z.object({
-		measured: z.boolean().optional(),
 		period_start: timestamp,
 		allowance_bytes: count.nullable(),
 		used_bytes: count,
 		over_bytes: count
 	}),
-	open_uploads: z.object({ measured: z.boolean().optional(), count, limit: count })
+	open_uploads: z.object({ count, limit: count })
 });
 const usageDay = z.object({
 	day: date,

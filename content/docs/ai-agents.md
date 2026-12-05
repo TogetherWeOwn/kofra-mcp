@@ -79,9 +79,8 @@ address the token permits. [Local stdio setup](https://github.com/TogetherWeOwn/
    `scopes` includes `usage:read`.
 3. Call `usage_current` with `{}` to see current stored bytes, storage limits and transfer allowances.
    Before a larger upload, check `upload_24h.remaining_bytes` and `resets_at`. Use `as_of` to see when
-   the snapshot was taken. A `null` amount means no numeric limit was reported.
-   If `upload_24h.measured` is `false`, the counter is unavailable. An omitted flag leaves measurement
-   availability unknown. Treat the snapshot as a capacity estimate and check again before a large transfer.
+   the snapshot was taken. A `null` amount means no numeric limit was reported. Treat the snapshot as
+   a capacity estimate and check again before a large transfer.
 4. Call `usage_get` with the UTC dates you want to inspect. For example, to read one day, pass
    `{"start_date":"2026-11-01","end_date":"2026-11-01"}` and replace both dates with the day you want.
    Kofra keeps daily usage rows for 400 days. On the first call, `data: []` with `next_cursor: null`
