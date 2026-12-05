@@ -8,6 +8,16 @@ const AUTH = `Bearer ${TOKEN}`;
 const KEY = 'KF00000000000000';
 const DATE = '2026-11-19T10:00:00Z';
 const BUCKET = { name: 'backups', created_at: DATE, stored_bytes: 0, object_count: 0 };
+const USAGE = {
+	as_of: DATE,
+	stored_bytes: 1024,
+	object_count: 1,
+	storage_limit_bytes: null,
+	over_limit: null,
+	upload_24h: { limit_bytes: 4096, used_bytes: 4096, remaining_bytes: 0, resets_at: DATE },
+	downloads: { period_start: DATE, allowance_bytes: null, used_bytes: 512, over_bytes: 0 },
+	open_uploads: { count: 0, limit: 1000 }
+};
 const TOKEN_INFO = {
 	id: 'tok_01jd3p5d9v1n6z8r0t2v4x6y8a',
 	workspace_id: 'ws_test',
@@ -66,7 +76,9 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 					truncated: false
 				});
 				expect(clients[1].getInstructions()).toContain('use whoami to verify the workspace');
-				expect(clients[1].getInstructions()).toContain('usage:read scope, then call usage_get');
+				expect(clients[1].getInstructions()).toContain(
+					'then call usage_current for current limits'
+				);
 				const guide = await clients[0].callTool({
 					name: 'docs_read',
 					arguments: { slug: 'ai-agents' }
@@ -81,6 +93,7 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 					?.split('\n### ')[0];
 				expect(quickstart).toContain('with only `usage:read`');
 				expect(quickstart).toContain('Call `whoami` with `{}`');
+				expect(quickstart).toContain('Call `usage_current` with `{}`');
 				expect(quickstart).toContain('Call `usage_get` with the UTC dates');
 				expect(quickstart).toContain('Kofra keeps daily usage rows for 400 days');
 				const { tools } = await clients[1].listTools();
@@ -95,6 +108,7 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 					'key_create',
 					'key_rotate',
 					'key_revoke',
+					'usage_current',
 					'usage_get',
 					'whoami'
 				]);
@@ -111,6 +125,11 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 				expect(tools.find((tool) => tool.name === 'usage_get')?.annotations?.readOnlyHint).toBe(
 					true
 				);
+				expect(tools.find((tool) => tool.name === 'usage_current')?.annotations).toMatchObject({
+					readOnlyHint: true,
+					destructiveHint: false,
+					idempotentHint: true
+				});
 				expect(requests).toHaveLength(0);
 			} finally {
 				await Promise.all(clients.map((client) => client.close()));
@@ -266,6 +285,46 @@ describe('management tool execution', () => {
 			]);
 		} finally {
 			await client.close();
+		}
+	});
+
+	it('reads current usage in one scoped GET and preserves reported limits, nulls and zero', async () => {
+		const snapshot = {
+			...USAGE,
+			storage_limit_bytes: 512,
+			over_limit: { since: DATE, deadline_at: null },
+			upload_24h: { ...USAGE.upload_24h, limit_bytes: null, remaining_bytes: null },
+			downloads: { ...USAGE.downloads, allowance_bytes: 4096 }
+		};
+		const requests = upstream((request) => {
+			if (request.headers.get('Authorization') !== AUTH) return problem(403, 'insufficient_scope');
+			const usage = requests.length === 1 ? USAGE : snapshot;
+			return Response.json({ ...usage, upload_24h: { ...usage.upload_24h, extra: TOKEN } });
+		});
+		const [allowed, denied] = await Promise.all([
+			connect('modern', AUTH),
+			connect('modern', `Bearer ${OTHER_TOKEN}`)
+		]);
+		try {
+			const input = { name: 'usage_current', arguments: {} };
+			for (const expected of [USAGE, snapshot]) {
+				const result = await allowed.callTool(input);
+				expect(result.isError).toBeUndefined();
+				const item = result.content?.[0];
+				if (item?.type !== 'text') throw new Error('Expected a usage snapshot');
+				expect(JSON.parse(item.text)).toEqual(expected);
+			}
+			const result = await denied.callTool(input);
+			expect(result).toMatchObject({
+				isError: true,
+				content: [{ type: 'text', text: expect.stringContaining('insufficient_scope') }]
+			});
+			expect(JSON.stringify(result)).not.toContain(TOKEN);
+			expect(requests.map(({ method, url }) => [method, url])).toEqual(
+				Array.from({ length: 3 }, () => ['GET', 'https://api.kofra.app/v1/usage'])
+			);
+		} finally {
+			await Promise.all([allowed.close(), denied.close()]);
 		}
 	});
 

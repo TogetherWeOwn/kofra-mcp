@@ -77,7 +77,11 @@ address the token permits. [Local stdio setup](https://github.com/TogetherWeOwn/
    with only `usage:read`. Configure your MCP client with that token using the setup above.
 2. Call `whoami` with `{}`. Check that `workspace_id` identifies the workspace you expect and that
    `scopes` includes `usage:read`.
-3. Call `usage_get` with the UTC dates you want to inspect. For example, to read one day, pass
+3. Call `usage_current` with `{}` to see current stored bytes, storage limits and transfer allowances.
+   Before a larger upload, check `upload_24h.remaining_bytes` and `resets_at`. Use `as_of` to see when
+   the snapshot was taken. A `null` amount means no numeric limit was reported. Treat the snapshot as
+   a capacity estimate and check again before a large transfer.
+4. Call `usage_get` with the UTC dates you want to inspect. For example, to read one day, pass
    `{"start_date":"2026-11-01","end_date":"2026-11-01"}` and replace both dates with the day you want.
    Kofra keeps daily usage rows for 400 days. On the first call, `data: []` with `next_cursor: null`
    means no retained rows match the requested dates.
@@ -96,6 +100,7 @@ If workspace tools are missing or a call fails,
 | `keys_list` | `keys:read` | List S3 access keys and their grants. |
 | `key_create`, `key_rotate` | `keys:write` | Get a link to the console to issue a scoped key and reveal its secret once. |
 | `key_revoke` | `keys:write` | Revoke an S3 key and its presigned URLs. Requires `confirm: true` once the user approves. |
+| `usage_current` | `usage:read` | Read current workspace storage, upload capacity and reset time, and download allowance. |
 | `usage_get` | `usage:read` | Read daily peak storage, uploaded and downloaded bytes, and approximate request counts between inclusive UTC `start_date` and `end_date`. |
 
 For a paged result, supply `next_cursor` as `cursor` on the next call with the same filters. An `insufficient_scope` result means the API token needs the scope listed for the tool.

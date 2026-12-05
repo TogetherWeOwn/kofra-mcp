@@ -225,12 +225,19 @@ export async function checkCanary({ token, workspace, version }, fetchBound) {
 	const today = new Date().toISOString().slice(0, 10);
 	const usage = await canary.call('usage_get', { start_date: today, end_date: today });
 	check(!usage.error, 'The canary usage read failed');
+	const currentUsage = await canary.call('usage_current');
+	check(!currentUsage.error, 'The canary current usage read failed');
+	const { as_of, upload_24h } = JSON.parse(currentUsage.text);
+	check(
+		Number.isFinite(Date.parse(as_of)) && Number.isFinite(Date.parse(upload_24h?.resets_at)),
+		'The canary current usage snapshot is incomplete'
+	);
 	const keys = await canary.call('keys_list');
 	check(
 		keys.error && keys.text.startsWith('insufficient_scope:'),
 		'An out-of-scope workspace call was not refused for its scope'
 	);
-	for (const item of [who, buckets, usage, keys]) {
+	for (const item of [who, buckets, usage, currentUsage, keys]) {
 		check(!item.text.includes(token), 'A tool result echoed the bearer token');
 	}
 }
