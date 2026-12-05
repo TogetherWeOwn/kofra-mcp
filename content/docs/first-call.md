@@ -29,6 +29,7 @@ scopes and bucket restrictions.
 | `ip_not_allowed` | Run the [local stdio server](https://github.com/TogetherWeOwn/kofra-mcp#connect-a-client) from a network address permitted by the token. |
 | `whoami` shows the wrong workspace | Select the intended workspace in the console and use a token issued there. Reconnect and verify with `whoami`. |
 | `insufficient_scope` | Compare the token's scopes with the scope listed in the tool description. For the bucket read below, use `buckets:read`. |
+| `role_forbidden` | Ask a workspace Owner or Admin to check whether your role allows the operation. |
 | `bucket_not_allowed` or `bucket_not_found` | Check the workspace, the exact bucket name and the token's bucket restrictions. With `buckets:read`, call `buckets_list` to see the buckets visible to the token. |
 
 ## Verify the first bucket read
