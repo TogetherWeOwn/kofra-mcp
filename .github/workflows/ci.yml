@@ -46,9 +46,15 @@ jobs:
 
   workflow-lint:
     name: workflow lint (actionlint, zizmor)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
+      # Boat runners are clean Ubuntu images: install what GitHub's image preinstalls.
+      - name: Ensure runner tools
+        run: |
+          missing=()
+          for p in curl; do command -v "$p" > /dev/null || missing+=("$p"); done
+          if (( ${#missing[@]} )); then sudo apt-get update -qq && sudo apt-get install -y -qq "${missing[@]}"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -94,9 +100,15 @@ jobs:
 
   deps:
     name: dependency scan (osv-scanner)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
+      # Boat runners are clean Ubuntu images: install what GitHub's image preinstalls.
+      - name: Ensure runner tools
+        run: |
+          missing=()
+          for p in curl; do command -v "$p" > /dev/null || missing+=("$p"); done
+          if (( ${#missing[@]} )); then sudo apt-get update -qq && sudo apt-get install -y -qq "${missing[@]}"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -117,7 +129,7 @@ jobs:
 
   lint:
     name: lint (prettier, eslint)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -133,7 +145,7 @@ jobs:
 
   typecheck:
     name: typecheck (wrangler types, tsc)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -149,9 +161,15 @@ jobs:
 
   unit:
     name: unit (vitest)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
+      # Boat runners are clean Ubuntu images: install what GitHub's image preinstalls.
+      - name: Ensure runner tools
+        run: |
+          missing=()
+          for p in python3; do command -v "$p" > /dev/null || missing+=("$p"); done
+          if (( ${#missing[@]} )); then sudo apt-get update -qq && sudo apt-get install -y -qq "${missing[@]}"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -166,7 +184,7 @@ jobs:
 
   build:
     name: build (generate --check, wrangler dry-run)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -190,7 +208,7 @@ jobs:
 
   e2e:
     name: e2e smoke (wrangler dev, MCP client)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -209,7 +227,7 @@ jobs:
   f7:
     name: F7 deny-list (tracked files, bundle)
     needs: [build]
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -233,9 +251,15 @@ jobs:
     name: ci-ok
     needs: [public-pr-security, workflow-lint, deps, lint, typecheck, unit, build, e2e, f7]
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
+      # Boat runners are clean Ubuntu images: install what GitHub's image preinstalls.
+      - name: Ensure runner tools
+        run: |
+          missing=()
+          for p in jq; do command -v "$p" > /dev/null || missing+=("$p"); done
+          if (( ${#missing[@]} )); then sudo apt-get update -qq && sudo apt-get install -y -qq "${missing[@]}"; fi
       - run: |
           # Fail closed: every job must succeed, except the PR-only security
           # caller, which must succeed on pull_request and be skipped on any
