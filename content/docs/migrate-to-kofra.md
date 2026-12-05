@@ -10,6 +10,9 @@ create an empty destination bucket. Connect your agent to `/mcp` with an API tok
 `buckets:read` for that bucket. Follow the
 [workspace connection instructions](https://mcp.kofra.app/docs/ai-agents.md#workspace-management).
 
+Keep the destination bucket dedicated to the migration. Pause any other writers before the empty
+bucket check and keep them paused through pilot verification. The copy can overwrite matching keys.
+
 Ask your agent to call `whoami` and `bucket_get` for the destination bucket. Compare the returned
 `workspace_id` and bucket name with the console, and check that `object_count` is zero. Resolve any
 mismatch or access error before preparing a transfer.
