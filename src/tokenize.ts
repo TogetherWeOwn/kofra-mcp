@@ -34,13 +34,9 @@ const STOPWORDS = new Set([
 
 /** Lower-cased word tokens: runs of letters and digits, stopwords removed. */
 export function tokenize(text: string): string[] {
-	const out: string[] = [];
-	for (const m of text
+	const words = text
 		.normalize('NFKC')
 		.toLowerCase()
-		.matchAll(/[\p{L}\p{N}]+/gu)) {
-		const t = m[0];
-		if (!STOPWORDS.has(t)) out.push(t);
-	}
-	return out;
+		.match(/[\p{L}\p{N}]+/gu);
+	return words?.filter((word) => !STOPWORDS.has(word)) ?? [];
 }

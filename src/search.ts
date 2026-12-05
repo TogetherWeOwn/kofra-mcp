@@ -23,7 +23,7 @@ export interface SearchHit {
  * Ties break on slug, so the order is deterministic.
  */
 export function search(query: string, limit: number): { hits: SearchHit[]; total: number } {
-	const terms = [...new Set(tokenize(query))];
+	const terms = new Set(tokenize(query));
 	const { index, pages } = content;
 	const n = pages.length;
 	const scores = new Map<number, number>();
@@ -61,8 +61,7 @@ function titleTerms(doc: number): Set<string> {
 }
 
 /** The first body line that contains a query term, as plain one-line text. */
-function snippet(page: Page, terms: string[]): string {
-	const wanted = new Set(terms);
+function snippet(page: Page, terms: ReadonlySet<string>): string {
 	let inFence = false;
 	let best: string | undefined;
 	for (const raw of page.text.split('\n')) {
@@ -72,7 +71,7 @@ function snippet(page: Page, terms: string[]): string {
 		}
 		const line = raw.trim();
 		if (!line || line.startsWith('# ') || /^\|?[-| ]+\|?$/.test(line)) continue;
-		if (tokenize(line).some((t) => wanted.has(t))) {
+		if (tokenize(line).some((term) => terms.has(term))) {
 			best = inFence ? line : line.replace(/^#+\s*|[*`]/g, '');
 			break;
 		}
