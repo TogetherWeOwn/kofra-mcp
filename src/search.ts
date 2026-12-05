@@ -60,14 +60,20 @@ function titleTerms(doc: number): Set<string> {
 	return t;
 }
 
-// Only lines from the bundled pages enter this cache. Populate it as searches
-// reach each line, so the first match still ends the scan on a cold isolate.
-const snippetTerms = new Map<string, string[]>();
+interface SnippetLine {
+	order: number;
+	text: string;
+	inFence: boolean;
+}
 
-/** The first body line that contains a query term, as plain one-line text. */
-function snippet(page: Page, terms: ReadonlySet<string>): string {
+// Build each page's lookup on its first appearance in search results. The
+// bundled content bounds both the number of pages and the terms per page.
+const snippetIndex = new WeakMap<Page, ReadonlyMap<string, SnippetLine>>();
+
+function indexSnippetLines(page: Page): ReadonlyMap<string, SnippetLine> {
+	const firstByTerm = new Map<string, SnippetLine>();
 	let inFence = false;
-	let best: string | undefined;
+	let order = 0;
 	for (const raw of page.text.split('\n')) {
 		if (raw.startsWith('```')) {
 			inFence = !inFence;
@@ -75,16 +81,25 @@ function snippet(page: Page, terms: ReadonlySet<string>): string {
 		}
 		const line = raw.trim();
 		if (!line || line.startsWith('# ') || /^\|?[-| ]+\|?$/.test(line)) continue;
-		let tokens = snippetTerms.get(line);
-		if (!tokens) {
-			tokens = tokenize(line);
-			snippetTerms.set(line, tokens);
-		}
-		if (tokens.some((term) => terms.has(term))) {
-			best = inFence ? line : line.replace(/^#+\s*|[*`]/g, '');
-			break;
+		const entry = { order, text: line, inFence };
+		order++;
+		for (const term of tokenize(line)) {
+			if (!firstByTerm.has(term)) firstByTerm.set(term, entry);
 		}
 	}
+	snippetIndex.set(page, firstByTerm);
+	return firstByTerm;
+}
+
+/** The first body line that contains a query term, as plain one-line text. */
+function snippet(page: Page, terms: ReadonlySet<string>): string {
+	const firstByTerm = snippetIndex.get(page) ?? indexSnippetLines(page);
+	let first: SnippetLine | undefined;
+	for (const term of terms) {
+		const line = firstByTerm.get(term);
+		if (line && (!first || line.order < first.order)) first = line;
+	}
+	const best = first && (first.inFence ? first.text : first.text.replace(/^#+\s*|[*`]/g, ''));
 	const text = stripControls(best ?? page.description)
 		.replace(/\s+/g, ' ')
 		.trim();
