@@ -1,7 +1,7 @@
 import type { Client } from '@modelcontextprotocol/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { content } from '../src/content';
-import { MAX_RESULTS, TEXT_UNKNOWN_SLUG } from '../src/server';
+import { MAX_RESULTS, TEXT_NO_RESULTS, TEXT_UNKNOWN_SLUG } from '../src/server';
 import { connect, type Era } from './helpers';
 
 const READ_ONLY = {
@@ -106,6 +106,22 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 					'](https://mcp.kofra.app/docs/storage-plans.md)'
 				);
 			}
+		});
+
+		it('docs_search sends pricing and billing wording to the plans guide', async () => {
+			for (const query of ['free tier', 'invoice', 'egress fees', 'credit card', 'refund']) {
+				const r = await tool('docs_search', { query, limit: 1 });
+				expect(r.structuredContent?.results, query).toMatchObject([{ slug: 'storage-plans' }]);
+			}
+		});
+
+		it('docs_search points a query with no match to the plans and setup guides', async () => {
+			const r = await tool('docs_search', { query: 'zzzunmatched' });
+			expect(r.isError ?? false).toBe(false);
+			expect(r.structuredContent).toEqual({ results: [], total: 0 });
+			expect(r.content).toEqual([{ type: 'text', text: TEXT_NO_RESULTS }]);
+			expect(TEXT_NO_RESULTS).toContain('storage-plans');
+			expect(content.pages.map((p) => p.slug)).toContain('storage-plans');
 		});
 
 		it('docs_search returns slug, title, uri and snippet, honours limit and is deterministic', async () => {

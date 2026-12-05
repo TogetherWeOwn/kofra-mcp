@@ -12,6 +12,31 @@ const SNIPPET_CHARS = 240;
 // its idf on top.
 const TITLE_BOOST = 1;
 
+// People ask about money in words the pricing and billing guide never uses
+// ("free", "invoice", "fees"). A query that holds one of these words also
+// searches for the guide's own vocabulary.
+const COMMERCIAL_WORDS: ReadonlySet<string> = new Set([
+	'card',
+	'charge',
+	'charged',
+	'charges',
+	'cost',
+	'costs',
+	'fee',
+	'fees',
+	'free',
+	'invoice',
+	'invoices',
+	'price',
+	'prices',
+	'refund',
+	'refunds',
+	'subscribe',
+	'subscription',
+	'trial'
+]);
+const COMMERCIAL_ALIASES = ['pricing', 'billing'] as const;
+
 export interface SearchHit {
 	page: Page;
 	score: number;
@@ -24,6 +49,8 @@ export interface SearchHit {
  */
 export function search(query: string, limit: number): { hits: SearchHit[]; total: number } {
 	const terms = new Set(tokenize(query));
+	if (Array.from(terms, (term) => COMMERCIAL_WORDS.has(term)).includes(true))
+		for (const alias of COMMERCIAL_ALIASES) terms.add(alias);
 	const { index, pages } = content;
 	const n = pages.length;
 	const scores = new Map<number, number>();
