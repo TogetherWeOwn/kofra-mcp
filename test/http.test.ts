@@ -70,6 +70,32 @@ describe('HTTP routes', () => {
 		expect(response.headers.get('Cache-Control')).toBe('no-store');
 	});
 
+	it('returns the route response and request ID when telemetry throws synchronously', async () => {
+		const ctx = {
+			tracing: {
+				getActiveSpan() {
+					throw new Error('tracing unavailable');
+				}
+			},
+			exports: {
+				RequestLog: {
+					write() {
+						throw new Error('logging unavailable');
+					}
+				}
+			},
+			waitUntil() {}
+		} as unknown as ExecutionContext;
+		const request = new Request(`${BASE}/robots.txt`);
+		const response = await handler.fetch(
+			request as Request<unknown, IncomingRequestCfProperties>,
+			{} as Env,
+			ctx
+		);
+		expect(response.status).toBe(200);
+		expect(response.headers.get('Kofra-Request-Id')).toMatch(/^[a-f0-9-]{36}$/);
+	});
+
 	it('sets X-Robots-Tag: noindex on every route, status and method', async () => {
 		const requests: [string, RequestInit?][] = [
 			['/'],

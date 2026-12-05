@@ -43,6 +43,27 @@ interface ApiCall extends Disposable {
 	send(request: Request): Promise<Response>;
 }
 
+async function openCall(entry: { open(): Promise<ApiCall> }, signal?: AbortSignal | null) {
+	if (!signal) return entry.open();
+	signal.throwIfAborted();
+	const cancelled = Promise.withResolvers<never>();
+	const abort = () => cancelled.reject(signal.reason);
+	signal.addEventListener('abort', abort, { once: true });
+	try {
+		const opening = entry.open().then((call) => {
+			// An RPC stub arriving after cancellation still belongs to this caller.
+			if (signal.aborted) {
+				call[Symbol.dispose]();
+				signal.throwIfAborted();
+			}
+			return call;
+		});
+		return await Promise.race([opening, cancelled.promise]);
+	} finally {
+		signal.removeEventListener('abort', abort);
+	}
+}
+
 export function privateApi(loader: WorkerLoader, version: string, origin: string): typeof fetch {
 	return async (input, init) => {
 		const signal = init?.signal;
@@ -54,7 +75,7 @@ export function privateApi(loader: WorkerLoader, version: string, origin: string
 			env: { API_ORIGIN: origin }
 		}));
 		const entry = worker.getEntrypoint() as unknown as { open(): Promise<ApiCall> };
-		using call = await entry.open();
+		using call = await openCall(entry, signal);
 		signal?.throwIfAborted();
 		const abort = () => void call.abort().catch(() => {});
 		signal?.addEventListener('abort', abort, { once: true });

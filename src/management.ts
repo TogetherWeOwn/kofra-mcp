@@ -53,9 +53,6 @@ export async function boundedApiResponse(response: Response): Promise<Response> 
 	return new Response(body, { status: response.status, headers: response.headers });
 }
 
-const fetchApi: typeof fetch = async (input, init) =>
-	boundedApiResponse(await fetch(input, { ...init, cache: 'no-store' }));
-
 const READ = {
 	readOnlyHint: true,
 	destructiveHint: false,
@@ -220,8 +217,8 @@ function callOptions(signal: AbortSignal, idempotencyKey?: string): CallOptions 
 export function registerManagementTools(
 	server: McpServer,
 	token: string,
-	origin: string = API_ORIGIN,
-	transport: typeof fetch = fetchApi
+	origin: string,
+	transport: typeof fetch
 ): void {
 	const api = resources(new Core({ token, baseUrl: origin, maxRetries: 0, fetch: transport }));
 	const verifyToken = (options: CallOptions) => api.tokens.verify({}, options);

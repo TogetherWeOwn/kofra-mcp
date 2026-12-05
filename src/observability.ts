@@ -1,6 +1,8 @@
 export const REQUEST_ID_HEADER = 'Kofra-Request-Id';
 
-const methods = new Set(['GET', 'HEAD', 'POST', 'DELETE', 'OPTIONS']);
+const methods = new Set(['GET', 'HEAD', 'POST', 'DELETE', 'OPTIONS', 'OTHER']);
+const routes = new Set(['/docs', '/mcp', 'public']);
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
 export type RequestEvent = {
 	requestId: string;
@@ -9,15 +11,25 @@ export type RequestEvent = {
 	status: number;
 };
 
-export async function withRequestTelemetry(
-	request: Request,
-	ctx: ExecutionContext,
-	route: string,
-	respond: () => Promise<Response>
-): Promise<Response> {
-	const requestId = crypto.randomUUID();
-	const method = methods.has(request.method) ? request.method : 'OTHER';
-	const span = ctx.tracing?.getActiveSpan();
+export function writeRequestLog({ requestId, method, route, status }: RequestEvent): void {
+	if (
+		typeof requestId === 'string' &&
+		uuid.test(requestId) &&
+		methods.has(method) &&
+		routes.has(route) &&
+		Number.isInteger(status) &&
+		status >= 100 &&
+		status <= 599
+	)
+		console.log({ event: 'mcp_request', requestId, method, route, status });
+}
+
+function scrubIngressSpan(
+	span: Span | undefined,
+	requestId: string,
+	method: string,
+	route: string
+) {
 	span?.updateName(`MCP ${route}`);
 	span?.setAttributes({
 		'kofra.request_id': requestId,
@@ -50,13 +62,32 @@ export async function withRequestTelemetry(
 		'geo.locality.name': '',
 		'geo.locality.region': ''
 	});
+}
+
+export async function withRequestTelemetry(
+	request: Request,
+	ctx: ExecutionContext,
+	route: string,
+	respond: () => Promise<Response>
+): Promise<Response> {
+	const requestId = crypto.randomUUID();
+	const method = methods.has(request.method) ? request.method : 'OTHER';
+	try {
+		scrubIngressSpan(ctx.tracing?.getActiveSpan(), requestId, method, route);
+	} catch {
+		// A runtime telemetry error must not throw an HTTP exception with ingress metadata.
+	}
 	const response = await respond();
-	const record = ctx.exports?.RequestLog;
-	if (record) {
-		// RPC log metadata has no incoming URL. Keep logging failures off the request path.
-		ctx.waitUntil(
-			record.write({ requestId, method, route, status: response.status }).catch(() => {})
-		);
+	try {
+		const record = ctx.exports?.RequestLog;
+		if (record) {
+			// RPC log metadata has no incoming URL. Keep logging failures off the request path.
+			ctx.waitUntil(
+				record.write({ requestId, method, route, status: response.status }).catch(() => {})
+			);
+		}
+	} catch {
+		// Obtaining the stub or invoking the method can also fail synchronously.
 	}
 	const headers = new Headers(response.headers);
 	headers.set(REQUEST_ID_HEADER, requestId);

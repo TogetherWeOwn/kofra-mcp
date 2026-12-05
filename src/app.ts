@@ -171,7 +171,7 @@ async function route(
 				if (!env.PRIVATE_API || !version)
 					return mcpResponse(text('Service unavailable\n', 'text/plain', 503), origin);
 				const transport = privateApi(env.PRIVATE_API, version, api);
-				mcp = createMcpHandler(() => createServer(token, api, transport), {
+				mcp = createMcpHandler(() => createServer({ token, origin: api, transport }), {
 					...mcpOptions,
 					route: MANAGEMENT_ROUTE
 				});
