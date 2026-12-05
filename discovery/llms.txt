@@ -8,6 +8,7 @@
 - [Kofra quickstart for Codex CLI](https://mcp.kofra.app/docs/codex-quickstart.md): Add Kofra MCP to Codex CLI and read the name, stored bytes and object count for one bucket.
 - [Upload your first object](https://mcp.kofra.app/docs/first-object.md): Use Kofra MCP to check your workspace and bucket, then upload and read back a small test file with the AWS CLI.
 - [Kofra API conventions](https://mcp.kofra.app/docs/overview.md): The Kofra API manages a storage workspace: buckets, S3 access keys, usage, the account's state and its event feed. Object data never goes through this API; read and write objects through the S3 end...
+- [Download an object with a read-only S3 key](https://mcp.kofra.app/docs/read-only-download.md): Use Kofra MCP to confirm the workspace and bucket, then download an existing object with the AWS CLI.
 
 ## API reference
 
