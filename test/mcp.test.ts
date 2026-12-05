@@ -86,6 +86,28 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 			});
 		});
 
+		it('finds paid plan guidance without a token and links to it from onboarding', async () => {
+			const slug = 'storage-plans';
+			const search = await tool('docs_search', {
+				query: 'Kofra pricing paid storage plans',
+				limit: 1
+			});
+			expect(search.structuredContent?.results).toMatchObject([{ slug }]);
+
+			const guide = await tool('docs_read', { slug });
+			expect(guide.structuredContent).toMatchObject({ slug, truncated: false });
+			expect(guide.structuredContent?.text).toContain('](https://kofra.app/pricing)');
+			expect(guide.structuredContent?.text).toContain('](https://console.kofra.app/billing)');
+			expect(guide.structuredContent?.text).toContain('`usage_current`');
+
+			for (const onboardingSlug of ['ai-agents', 'first-object']) {
+				const onboarding = await tool('docs_read', { slug: onboardingSlug });
+				expect(onboarding.structuredContent?.text).toContain(
+					'](https://mcp.kofra.app/docs/storage-plans.md)'
+				);
+			}
+		});
+
 		it('docs_search returns slug, title, uri and snippet, honours limit and is deterministic', async () => {
 			const r = await tool('docs_search', { query: 'bucket', limit: 3 });
 			const sc = r.structuredContent as {

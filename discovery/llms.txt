@@ -12,6 +12,7 @@
 - [Migrate existing data to Kofra](https://mcp.kofra.app/docs/migrate-to-kofra.md): Use Kofra MCP to confirm where your data will land, then use your source provider's migration guide to copy and verify a small batch before you move the rest.
 - [Kofra API conventions](https://mcp.kofra.app/docs/overview.md): The Kofra API manages a storage workspace: buckets, S3 access keys, usage, the account's state and its event feed. Object data never goes through this API; read and write objects through the S3 end...
 - [Download an object with a read-only S3 key](https://mcp.kofra.app/docs/read-only-download.md): Use Kofra MCP to confirm the workspace and bucket, then download an existing object with the AWS CLI.
+- [Kofra pricing and paid storage plans](https://mcp.kofra.app/docs/storage-plans.md): Compare [Kofra pricing and plans](https://kofra.app/pricing) before your first upload. The pricing page shows pay-as-you-go and prepaid options, including which plans are available. Kofra requires ...
 
 ## API reference
 
