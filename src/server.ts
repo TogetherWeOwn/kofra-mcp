@@ -157,7 +157,9 @@ export function createServer(workspace?: {
 	const server = new McpServer(
 		{ name: SERVER_NAME, title: 'Kofra documentation', version: SERVER_VERSION },
 		{
-			instructions: workspace ? `${DOCS_INSTRUCTIONS} ${MANAGEMENT_INSTRUCTIONS}` : DOCS_INSTRUCTIONS,
+			instructions: workspace
+				? `${DOCS_INSTRUCTIONS} ${MANAGEMENT_INSTRUCTIONS}`
+				: DOCS_INSTRUCTIONS,
 			cacheHints: {
 				'resources/list': PUBLIC_HOUR,
 				'resources/templates/list': PUBLIC_HOUR,
