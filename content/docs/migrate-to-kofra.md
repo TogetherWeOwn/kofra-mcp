@@ -32,11 +32,12 @@ the workspace check.
 
 ## Verify the pilot bytes
 
-Run this with the same two prefix paths you used for `rclone copy`. Replace `SOURCE_REMOTE`,
-`SOURCE_BUCKET`, `KOFRA_BUCKET` and `PILOT_PREFIX` with your own values.
+Run this with the same two prefix paths you used for `rclone copy`. Replace `SOURCE_BUCKET`,
+`KOFRA_BUCKET` and `PILOT_PREFIX` with your own values. If you named either rclone remote differently,
+use the name from your copy command.
 
 ```sh
-rclone check --download 'SOURCE_REMOTE:SOURCE_BUCKET/PILOT_PREFIX' 'kofra:KOFRA_BUCKET/PILOT_PREFIX'
+rclone check --download 'migration-source:SOURCE_BUCKET/PILOT_PREFIX' 'kofra-migration:KOFRA_BUCKET/PILOT_PREFIX'
 ```
 
 This reads the objects from both providers and compares their contents even if the providers have
