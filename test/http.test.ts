@@ -19,6 +19,66 @@ const MCP_HEADERS = {
 };
 
 describe('HTTP routes', () => {
+	it('keeps global headers and route-specific caching and CORS on the same response', async () => {
+		const origin = 'https://kofra.app';
+		const cases = [
+			{ path: '/robots.txt', status: 200, cache: 'public, max-age=3600', vary: null },
+			{ path: '/missing', status: 404, cache: 'no-store', vary: null },
+			{
+				path: '/docs',
+				method: 'OPTIONS',
+				origin,
+				status: 204,
+				cache: 'no-store',
+				vary: 'Origin, Authorization',
+				allowOrigin: origin
+			},
+			{
+				path: '/docs',
+				method: 'OPTIONS',
+				status: 204,
+				cache: 'no-store',
+				vary: 'Origin, Authorization'
+			},
+			{
+				path: '/docs',
+				method: 'OPTIONS',
+				origin: 'https://foreign.example',
+				status: 403,
+				cache: 'no-store',
+				vary: null
+			},
+			{
+				path: '/mcp',
+				origin,
+				status: 503,
+				cache: 'no-store',
+				vary: 'Origin, Authorization',
+				allowOrigin: origin,
+				env: { KOFRA_API_ORIGIN: 'https://unknown.example' }
+			}
+		];
+		for (const testCase of cases) {
+			const headers = testCase.origin ? { Origin: testCase.origin } : undefined;
+			const response = await call(
+				testCase.path,
+				{ method: testCase.method, headers },
+				testCase.env
+			);
+			expect(response.status).toBe(testCase.status);
+			expect(response.headers.get('Cache-Control')).toBe(testCase.cache);
+			expect(response.headers.get('Vary')).toBe(testCase.vary);
+			expect(response.headers.get('Access-Control-Allow-Origin')).toBe(
+				testCase.allowOrigin ?? null
+			);
+			expect(response.headers.get('Kofra-Request-Id')).toMatch(/^[a-f0-9-]{36}$/);
+			expect(response.headers.get('Kofra-MCP-Version')).toBe('00000000');
+			expect(response.headers.get('X-Robots-Tag')).toBe(ROBOTS_HEADER_VALUE);
+			if (testCase.status === 204) expect(response.body).toBeNull();
+			await response.body?.cancel();
+		}
+	});
+
 	it('correlates a response with fixed trace and log fields', async () => {
 		const putSpanFields = vi.fn();
 		const write = vi.fn(async () => {});
