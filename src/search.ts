@@ -60,6 +60,10 @@ function titleTerms(doc: number): Set<string> {
 	return t;
 }
 
+// Only lines from the bundled pages enter this cache. Populate it as searches
+// reach each line, so the first match still ends the scan on a cold isolate.
+const snippetTerms = new Map<string, string[]>();
+
 /** The first body line that contains a query term, as plain one-line text. */
 function snippet(page: Page, terms: ReadonlySet<string>): string {
 	let inFence = false;
@@ -71,7 +75,12 @@ function snippet(page: Page, terms: ReadonlySet<string>): string {
 		}
 		const line = raw.trim();
 		if (!line || line.startsWith('# ') || /^\|?[-| ]+\|?$/.test(line)) continue;
-		if (tokenize(line).some((term) => terms.has(term))) {
+		let tokens = snippetTerms.get(line);
+		if (!tokens) {
+			tokens = tokenize(line);
+			snippetTerms.set(line, tokens);
+		}
+		if (tokens.some((term) => terms.has(term))) {
 			best = inFence ? line : line.replace(/^#+\s*|[*`]/g, '');
 			break;
 		}
