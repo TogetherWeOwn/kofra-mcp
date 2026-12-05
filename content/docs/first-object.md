@@ -2,6 +2,9 @@
 
 Use Kofra MCP to check your workspace and bucket, then upload and read back a small test file with the AWS CLI.
 
+After the upload, [interpret your daily workspace usage](https://mcp.kofra.app/docs/daily-usage.md)
+to see how Kofra reports transfers and stored bytes.
+
 ## Check the bucket with MCP
 
 In the [Kofra console](https://console.kofra.app), select your workspace and create a test bucket. Connect your
