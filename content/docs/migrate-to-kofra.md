@@ -29,6 +29,23 @@ the workspace check.
    both bucket paths. Review any source download and request charges.
 2. Preview the provider guide's `rclone copy` with `--dry-run`. Review the planned objects before
    running the actual copy. Run both commands locally with your S3 credentials.
-3. Check that the copied objects match the source using the guide's verification steps. Keep the
-   source available. Before the full copy, [check the destination's current upload capacity](https://mcp.kofra.app/docs/ai-agents.md#read-only-usage-quickstart)
-   with a `usage:read` token, then follow your provider guide for the full copy, final verification and cutover.
+
+## Verify the pilot bytes
+
+Run this with the same two prefix paths you used for `rclone copy`. Replace `SOURCE_REMOTE`,
+`SOURCE_BUCKET`, `KOFRA_BUCKET` and `PILOT_PREFIX` with your own values.
+
+```sh
+rclone check --download 'SOURCE_REMOTE:SOURCE_BUCKET/PILOT_PREFIX' 'kofra:KOFRA_BUCKET/PILOT_PREFIX'
+```
+
+This reads the objects from both providers and compares their contents even if the providers have
+no common checksum. It makes no writes. Keep the prefix small because these reads can incur
+download or request charges.
+
+Proceed only if the check succeeds and reports at least one matching file. If it finds no files,
+choose a source prefix that contains objects and repeat the pilot. If files are missing, differ or
+could not be read, fix the paths, copy or access problem and repeat the check before scaling up.
+
+Keep the source available. Before the full copy, [check the destination's current upload capacity](https://mcp.kofra.app/docs/ai-agents.md#read-only-usage-quickstart)
+with a `usage:read` token, then follow your provider guide for the full copy, final verification and cutover.
