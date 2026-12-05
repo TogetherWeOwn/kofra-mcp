@@ -4,6 +4,7 @@ import { Core, KofraError, type CallOptions } from '../content/sdk/core.ts';
 import { resources } from '../content/sdk/operations.ts';
 import { errorsByCode } from './content';
 import { stripControls } from './sanitize';
+import { cacheToolSchema } from './tool-schema';
 
 /** The production Kofra API, used when a deployment names no other. */
 export const API_ORIGIN = 'https://api.kofra.app';
@@ -172,36 +173,36 @@ const tokenInfo = z.object({
 	expires_at: timestamp.nullable()
 });
 
-const createKeyInput = z.strictObject({
-	name: keyName.min(1).optional(),
-	grants: z
-		.array(grant.strict())
-		.min(1)
-		.max(32)
-		.refine(
-			(grants) => new Set(grants.map(({ bucket }) => bucket)).size === grants.length,
-			'List each bucket at most once.'
-		)
-});
+const createKeyInput = cacheToolSchema(
+	z.strictObject({
+		name: keyName.min(1).optional(),
+		grants: z
+			.array(grant.strict())
+			.min(1)
+			.max(32)
+			.refine(
+				(grants) => new Set(grants.map(({ bucket }) => bucket)).size === grants.length,
+				'List each bucket at most once.'
+			)
+	})
+);
 
-// Stateless HTTP creates a server per request. Reuse the schemas across registrations.
-const emptyInput = z.strictObject({});
-const getBucketInput = z.strictObject({ bucket: bucketName });
-const createBucketInput = z.strictObject({ name: bucketName, idempotency_key: requestKey });
-const deleteBucketInput = z.strictObject({
-	bucket: bucketName,
-	confirm: z.boolean(),
-	idempotency_key: requestKey
-});
+const emptyInput = cacheToolSchema(z.strictObject({}));
+const pagingInput = cacheToolSchema(paging);
+const getBucketInput = cacheToolSchema(z.strictObject({ bucket: bucketName }));
+const createBucketInput = cacheToolSchema(
+	z.strictObject({ name: bucketName, idempotency_key: requestKey })
+);
+const deleteBucketInput = cacheToolSchema(
+	z.strictObject({ bucket: bucketName, confirm: z.boolean(), idempotency_key: requestKey })
+);
 const deletedBucket = z.strictObject({ deleted: z.literal(true), bucket: bucketName });
-const rotateKeyInput = z.strictObject({ key_id: keyId });
-const revokeKeyInput = z.strictObject({
-	key_id: keyId,
-	confirm: z.boolean(),
-	idempotency_key: requestKey
-});
+const rotateKeyInput = cacheToolSchema(z.strictObject({ key_id: keyId }));
+const revokeKeyInput = cacheToolSchema(
+	z.strictObject({ key_id: keyId, confirm: z.boolean(), idempotency_key: requestKey })
+);
 const revokedKey = z.strictObject({ revoked: z.literal(true), key_id: keyId });
-const usageRangeInput = paging.extend({ start_date: date, end_date: date });
+const usageRangeInput = cacheToolSchema(paging.extend({ start_date: date, end_date: date }));
 const bucketPage = page(bucket);
 const keyPage = page(key);
 
@@ -286,7 +287,7 @@ export function registerManagementTools(
 		'buckets_list',
 		{
 			description: 'List a page of buckets visible to your token. Requires buckets:read.',
-			inputSchema: paging,
+			inputSchema: pagingInput,
 			annotations: READ
 		},
 		(args, { mcpReq }) =>
@@ -350,7 +351,7 @@ export function registerManagementTools(
 		{
 			description:
 				'List a page of S3 access keys and their bucket permissions. Requires keys:read.',
-			inputSchema: paging,
+			inputSchema: pagingInput,
 			annotations: READ
 		},
 		(args, { mcpReq }) =>
