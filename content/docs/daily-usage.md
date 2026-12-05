@@ -2,7 +2,7 @@
 
 After an upload or download, use the Kofra MCP `usage_get` tool to see how much data your workspace
 transferred over one or more UTC days. The report covers the whole workspace. To verify a specific
-object, [download it and compare its bytes](https://mcp.kofra.app/docs/first-object.md#upload-and-verify-with-the-aws-cli).
+object, [download it and compare its bytes](https://mcp.kofra.app/docs/first-object.md#verify-or-retry-the-download).
 
 ## Read the full date range
 
