@@ -53,7 +53,27 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 				for (const client of [clients[0], clients[2], clients[3]]) {
 					const result = await client.listTools();
 					expect(result.tools.map((tool) => tool.name)).toEqual(['docs_search', 'docs_read']);
+					expect(client.getInstructions()).toContain('call docs_read with slug ai-agents');
+					expect(client.getInstructions()).not.toContain('use whoami');
 				}
+				expect(clients[1].getInstructions()).toContain('use whoami to verify the workspace');
+				expect(clients[1].getInstructions()).toContain('usage:read scope, then call usage_get');
+				const guide = await clients[0].callTool({
+					name: 'docs_read',
+					arguments: { slug: 'ai-agents' }
+				});
+				expect(guide.structuredContent).toMatchObject({
+					text: expect.stringContaining('### Read-only usage quickstart'),
+					truncated: false
+				});
+				const { text: guideText } = guide.structuredContent as { text: string };
+				const quickstart = guideText
+					.split('### Read-only usage quickstart\n')[1]
+					?.split('\n### ')[0];
+				expect(quickstart).toContain('with only `usage:read`');
+				expect(quickstart).toContain('Call `whoami` with `{}`');
+				expect(quickstart).toContain('Call `usage_get` with the UTC dates');
+				expect(quickstart).toContain('Kofra keeps daily usage rows for 400 days');
 				const { tools } = await clients[1].listTools();
 				expect(tools.map((tool) => tool.name)).toEqual([
 					'docs_search',

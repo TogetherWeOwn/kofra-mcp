@@ -71,6 +71,24 @@ on each request. The server forwards the token to the Kofra API, which checks it
 If the hosted endpoint returns `ip_not_allowed` for your token, run the stdio server from a network
 address the token permits. [Local stdio setup](https://github.com/TogetherWeOwn/kofra-mcp#connect-a-client)
 
+### Read-only usage quickstart
+
+1. In the [Kofra console](https://console.kofra.app), select your workspace and create an API token
+   with only `usage:read`. Configure your MCP client with that token using the setup above.
+2. Call `whoami` with `{}`. Check that `workspace_id` identifies the workspace you expect and that
+   `scopes` includes `usage:read`.
+3. Call `usage_get` with the UTC dates you want to inspect. For example, to read one day, pass
+   `{"start_date":"2026-11-01","end_date":"2026-11-01"}` and replace both dates with the day you want.
+   Kofra keeps daily usage rows for 400 days. On the first call, `data: []` with `next_cursor: null`
+   means no retained rows match the requested dates.
+
+If the client lists only `docs_search` and `docs_read`, check that the remote connection uses `/mcp`
+and sends the bearer header on every request. For local stdio, check that `KOFRA_API_TOKEN` is set
+in the server process. If `usage_get` returns `insufficient_scope`, run `whoami` again to check the
+workspace and the token's effective scopes.
+
+### Workspace tools
+
 | Tool | Required scope | Action |
 |---|---|---|
 | `whoami` | Any valid token | Read the workspace ID, token ID, effective scopes, bucket and IP restrictions, agent flag and expiry. |
