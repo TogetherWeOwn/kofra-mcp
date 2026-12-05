@@ -127,9 +127,14 @@ Worker. Its short-lived `workers.dev` trigger takes a signed assertion and retur
 The fixture bearer is a checker Worker secret. The canary verifies the empty fixture workspace's identity,
 reads buckets and usage with the `buckets:read` and `usage:read` scopes, and checks that invalid credentials
 and out-of-scope reads are refused. Rotate the fixture token more than 14 days before expiry. Both probe
-paths verify `Kofra-MCP-Version` against the deployed version. The release deletes the checker, including
+paths verify `Kofra-MCP-Version` against the deployed version and require a `Kofra-Request-Id` response
+header. The release deletes the checker, including
 its secrets, and verifies its absence. The checker's trigger expires after five minutes. The hourly test
 Worker sweep deletes orphaned release checkers once they are at least one hour old.
+
+Use `Kofra-Request-Id` to look up an HTTP request in Workers Logs and sampled Traces. Logs retain
+the request ID, method, route category and status. A Dynamic Worker sends workspace API requests
+outside the parent Worker's telemetry pipeline, so its retained traces omit workspace API paths.
 
 Each GitHub environment (`staging`, `production`, deployable from `main` only) holds `CLOUDFLARE_ACCOUNT_ID`,
 a `CLOUDFLARE_API_TOKEN` with account-level Workers Scripts Write and, on the `kofra.app` zone, Zone Read, DNS Read and Workers Routes Write, `MCP_CANARY_TOKEN`,

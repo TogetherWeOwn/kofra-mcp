@@ -86,8 +86,9 @@ export function releaseConfig(source, settings, files) {
 		preview_urls: false,
 		upload_source_maps: false,
 		vars: { KOFRA_API_ORIGIN: settings.api },
-		version_metadata: { binding: 'CF_VERSION_METADATA' },
-		observability: { enabled: false }
+		worker_loaders: source.worker_loaders,
+		version_metadata: source.version_metadata,
+		observability: source.observability
 	};
 }
 

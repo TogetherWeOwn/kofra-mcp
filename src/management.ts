@@ -37,8 +37,7 @@ export function bearerToken(request?: Request): string | undefined {
 
 // Keep the SDK's manual redirect mode. Workerd supports manual and follow.
 // Every upstream response, including errors, has a fixed read budget.
-const fetchApi: typeof fetch = async (input, init) => {
-	const response = await fetch(input, { ...init, cache: 'no-store' });
+export async function boundedApiResponse(response: Response): Promise<Response> {
 	if (!response.body) return response;
 	let bytes = 0;
 	const bounded = response.body.pipeThrough(
@@ -50,8 +49,9 @@ const fetchApi: typeof fetch = async (input, init) => {
 			}
 		})
 	);
-	return new Response(bounded, { status: response.status, headers: response.headers });
-};
+	const body = await new Response(bounded).arrayBuffer();
+	return new Response(body, { status: response.status, headers: response.headers });
+}
 
 const READ = {
 	readOnlyHint: true,
@@ -217,9 +217,10 @@ function callOptions(signal: AbortSignal, idempotencyKey?: string): CallOptions 
 export function registerManagementTools(
 	server: McpServer,
 	token: string,
-	origin: string = API_ORIGIN
+	origin: string,
+	transport: typeof fetch
 ): void {
-	const api = resources(new Core({ token, baseUrl: origin, maxRetries: 0, fetch: fetchApi }));
+	const api = resources(new Core({ token, baseUrl: origin, maxRetries: 0, fetch: transport }));
 	const verifyToken = (options: CallOptions) => api.tokens.verify({}, options);
 
 	async function run(

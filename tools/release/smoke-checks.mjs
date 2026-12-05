@@ -164,6 +164,10 @@ export function versionedFetch(fetch, version) {
 			await response.body?.cancel();
 			throw new ReleaseError('A response came from another Worker version');
 		}
+		if (!VERSION_ID.test(response.headers.get('Kofra-Request-Id') ?? '')) {
+			await response.body?.cancel();
+			throw new ReleaseError('A release response had no valid Kofra-Request-Id');
+		}
 		return response;
 	};
 }

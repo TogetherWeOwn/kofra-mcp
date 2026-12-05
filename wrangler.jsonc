@@ -12,6 +12,13 @@
 	"preview_urls": false,
 	// The documentation bundle is a separate text module, not code (see src/content.ts).
 	"rules": [{ "type": "Text", "globs": ["**/generated/content.json"], "fallthrough": false }],
-	// No bindings: the documentation is compiled into the Worker.
-	"observability": { "enabled": false }
+	"worker_loaders": [{ "binding": "PRIVATE_API" }],
+	"version_metadata": { "binding": "CF_VERSION_METADATA" },
+	"observability": {
+		"enabled": true,
+		"head_sampling_rate": 1,
+		"redact_query_string": true,
+		"logs": { "enabled": true, "invocation_logs": false, "persist": true },
+		"traces": { "enabled": true, "head_sampling_rate": 0.1, "persist": true }
+	}
 }

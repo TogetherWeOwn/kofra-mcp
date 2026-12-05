@@ -1,8 +1,28 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import worker from '../src/index';
+import { handler as worker } from '../src/app';
 
 /** The Worker under test, called in-process with a stub execution context. */
 export const BASE = 'http://localhost:8787';
+
+const privateApi = {
+	get: () => ({
+		getEntrypoint: () => ({
+			open: async () => ({
+				async abort() {},
+				send: async (request: Request) =>
+					fetch(new URL(request.url), {
+						method: request.method,
+						headers: request.headers,
+						body: request.body ? await request.text() : undefined,
+						redirect: 'manual',
+						cache: 'no-store',
+						signal: request.signal
+					}),
+				[Symbol.dispose]() {}
+			})
+		})
+	})
+};
 
 const ctx = {
 	waitUntil() {},
@@ -21,7 +41,15 @@ export function call(
 	);
 	// The Workers runtime always sets Host; Node's Request does not.
 	if (!request.headers.has('Host')) request.headers.set('Host', new URL(request.url).host);
-	return worker.fetch(request as Request<unknown, IncomingRequestCfProperties>, env as never, ctx);
+	return worker.fetch(
+		request as Request<unknown, IncomingRequestCfProperties>,
+		{
+			PRIVATE_API: privateApi,
+			CF_VERSION_METADATA: { id: '00000000' },
+			...(env as object)
+		} as unknown as Env,
+		ctx
+	);
 }
 
 export type Era = 'modern' | 'legacy';

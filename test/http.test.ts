@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { content } from '../src/content';
-import { ROBOTS_HEADER_VALUE } from '../src/app';
+import { handler, ROBOTS_HEADER_VALUE } from '../src/app';
 import { BASE, call, connect } from './helpers';
 
 const INIT = JSON.stringify({
@@ -19,6 +19,83 @@ const MCP_HEADERS = {
 };
 
 describe('HTTP routes', () => {
+	it('correlates a response with fixed trace and log fields', async () => {
+		const putSpanFields = vi.fn();
+		const write = vi.fn(async () => {});
+		const ctx = {
+			tracing: { getActiveSpan: () => ({ updateName() {}, setAttributes: putSpanFields }) },
+			exports: { RequestLog: { write } },
+			waitUntil() {}
+		} as unknown as ExecutionContext;
+		const request = new Request(`${BASE}/private-marker?cursor=private-marker`, {
+			method: 'PRIVATE-MARKER',
+			headers: { 'User-Agent': 'private-marker', 'Kofra-Request-Id': 'private-marker' }
+		});
+		const response = await handler.fetch(
+			request as Request<unknown, IncomingRequestCfProperties>,
+			{} as Env,
+			ctx
+		);
+		const requestId = response.headers.get('Kofra-Request-Id');
+		expect(requestId).toMatch(/^[a-f0-9-]{36}$/);
+		expect(write).toHaveBeenCalledExactlyOnceWith({
+			requestId,
+			method: 'OTHER',
+			route: 'public',
+			status: 404
+		});
+		expect(putSpanFields).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				'kofra.request_id': requestId,
+				'http.request.method': 'OTHER',
+				'url.path': '/',
+				'url.query': '',
+				'user_agent.original': ''
+			})
+		);
+		expect(JSON.stringify(putSpanFields.mock.calls)).not.toContain('private-marker');
+	});
+
+	it('refuses authenticated workspace calls when the private transport is missing', async () => {
+		const response = await call(
+			'/mcp',
+			{
+				method: 'POST',
+				headers: { ...MCP_HEADERS, Authorization: 'Bearer fixture-token' },
+				body: INIT
+			},
+			{ PRIVATE_API: undefined }
+		);
+		expect(response.status).toBe(503);
+		expect(response.headers.get('Cache-Control')).toBe('no-store');
+	});
+
+	it('returns the route response and request ID when telemetry throws synchronously', async () => {
+		const ctx = {
+			tracing: {
+				getActiveSpan() {
+					throw new Error('tracing unavailable');
+				}
+			},
+			exports: {
+				RequestLog: {
+					write() {
+						throw new Error('logging unavailable');
+					}
+				}
+			},
+			waitUntil() {}
+		} as unknown as ExecutionContext;
+		const request = new Request(`${BASE}/robots.txt`);
+		const response = await handler.fetch(
+			request as Request<unknown, IncomingRequestCfProperties>,
+			{} as Env,
+			ctx
+		);
+		expect(response.status).toBe(200);
+		expect(response.headers.get('Kofra-Request-Id')).toMatch(/^[a-f0-9-]{36}$/);
+	});
+
 	it('sets X-Robots-Tag: noindex on every route, status and method', async () => {
 		const requests: [string, RequestInit?][] = [
 			['/'],
