@@ -8,6 +8,7 @@
 - [Upload your first object](https://mcp.kofra.app/docs/first-object.md): Use Kofra MCP to check your workspace and bucket, then upload and read back a small test file with the AWS CLI.
 - [Migrate existing data to Kofra](https://mcp.kofra.app/docs/migrate-to-kofra.md): Use Kofra MCP to confirm where your data will land, then use your source provider's migration guide to copy and verify a small batch before you move the rest.
 - [Kofra API conventions](https://mcp.kofra.app/docs/overview.md): The Kofra API manages a storage workspace: buckets, S3 access keys, usage, the account's state and its event feed. Object data never goes through this API; read and write objects through the S3 end...
+- [Download an object with a read-only S3 key](https://mcp.kofra.app/docs/read-only-download.md): Use Kofra MCP to confirm the workspace and bucket, then download an existing object with the AWS CLI.
 
 ## API reference
 
