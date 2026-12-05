@@ -175,6 +175,52 @@ describe('management tool execution', () => {
 		}
 	);
 
+	it('quotes a well-formed Kofra request ID in errors so support can trace them', async () => {
+		const ID = 'req_01jd3k9v6q2m8x4t7r5n0b1c2d';
+		const withId = (status: number, code: string, requestId: string) =>
+			Response.json({ status, code, detail: `Bearer ${TOKEN}`, request_id: requestId }, { status });
+		const replies = [
+			withId(500, 'internal_error', ID),
+			withId(500, 'unknown_upstream_error', ID),
+			withId(409, 'unknown_upstream_error', ID),
+			new Response('Bad gateway', { status: 502, headers: { 'Kofra-Request-Id': ID } }),
+			withId(500, 'internal_error', ID.toUpperCase()),
+			withId(500, 'internal_error', `${ID}0`),
+			withId(500, 'internal_error', `req_${TOKEN}`),
+			withId(500, 'internal_error', `${ID} Bearer ${TOKEN}`),
+			new Response('Bad gateway', { status: 502 })
+		];
+		upstream(() => replies.shift() ?? new Response(null, { status: 500 }));
+		const client = await connect('modern', AUTH);
+		const text = async (name: string, args: Record<string, unknown> = {}) => {
+			const result = await client.callTool({ name, arguments: args });
+			expect(result.isError).toBe(true);
+			return (result.content as { text: string }[])[0]?.text ?? '';
+		};
+		try {
+			const suffix = ` Kofra request ID: ${ID}.`;
+			const internal = await text('usage_current');
+			expect(internal).toMatch(/^internal_error: .*request_id.*\.$/);
+			expect(internal.endsWith(suffix)).toBe(true);
+			expect(await text('whoami')).toBe(
+				`Kofra API did not complete this read. If the issue persists, contact Kofra support.${suffix}`
+			);
+			expect(await text('bucket_create', { name: 'backups' })).toBe(
+				`Kofra API did not complete the request. Check the current state before retrying a write.${suffix}`
+			);
+			expect(await text('buckets_list')).toBe(
+				`Kofra is temporarily unavailable. Wait briefly, then retry this read once.${suffix}`
+			);
+			for (let i = 0; i < 5; i++) {
+				const rejected = await text('usage_current');
+				expect(rejected).not.toContain('request ID');
+				expect(rejected).not.toContain(TOKEN);
+			}
+		} finally {
+			await client.close();
+		}
+	});
+
 	it('isolates concurrent calls and sends credentials only to the API', async () => {
 		const requests = upstream((request) =>
 			request.headers.get('Authorization') === AUTH

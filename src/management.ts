@@ -214,30 +214,37 @@ const fail = (text: string): CallToolResult => ({
 });
 const notConfirmed = () => fail('Set confirm to true only after the user approves this action.');
 
+// Kofra request IDs: "req_" and 26 lowercase Crockford base32 characters.
+const REQUEST_ID = /^req_[0-9a-hjkmnp-tv-z]{26}$/;
+
 function safeError(error: unknown, operation: 'read' | 'write'): CallToolResult {
+	const text = errorText(error, operation);
+	// The API's error hints ask callers to quote the request ID to support.
+	// Only an ID of the exact API shape is passed on.
+	if (error instanceof KofraError && REQUEST_ID.test(error.requestId))
+		return fail(`${text} Kofra request ID: ${error.requestId}.`);
+	return fail(text);
+}
+
+function errorText(error: unknown, operation: 'read' | 'write'): string {
 	if (error instanceof KofraError) {
 		// Only use static catalogue data. Upstream bodies, headers, exceptions
 		// and request arguments can contain account data or credentials.
 		const entry = errorsByCode.get(error.code);
-		if (entry) return fail(`${entry.code}: ${entry.title}. ${entry.hint}`);
-		if (error.status === 401)
-			return fail('Kofra rejected this API token. Check that it is active.');
+		if (entry) return `${entry.code}: ${entry.title}. ${entry.hint}`;
+		if (error.status === 401) return 'Kofra rejected this API token. Check that it is active.';
 		if (error.status === 403)
-			return fail('Kofra refused this action. Check the token scope and workspace permissions.');
+			return 'Kofra refused this action. Check the token scope and workspace permissions.';
 		if (operation === 'read') {
 			if (error.status === 429)
-				return fail('Kofra is limiting requests. Wait before retrying this read once.');
+				return 'Kofra is limiting requests. Wait before retrying this read once.';
 			if (error.status === 502 || error.status === 503 || error.status === 504)
-				return fail('Kofra is temporarily unavailable. Wait briefly, then retry this read once.');
+				return 'Kofra is temporarily unavailable. Wait briefly, then retry this read once.';
 		}
 	}
 	if (operation === 'read')
-		return fail(
-			'Kofra API did not complete this read. If the issue persists, contact Kofra support.'
-		);
-	return fail(
-		'Kofra API did not complete the request. Check the current state before retrying a write.'
-	);
+		return 'Kofra API did not complete this read. If the issue persists, contact Kofra support.';
+	return 'Kofra API did not complete the request. Check the current state before retrying a write.';
 }
 
 function callOptions(signal: AbortSignal, idempotencyKey?: string): CallOptions {
