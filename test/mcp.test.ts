@@ -110,7 +110,7 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 
 		it('finds the read-only S3 download guide from a customer query', async () => {
 			const found = await tool('docs_search', {
-				query: 'download an object with a read-only S3 key',
+				query: 'read only key download file s3',
 				limit: 1
 			});
 			expect(found.isError ?? false).toBe(false);

@@ -29,6 +29,8 @@ aws s3api list-objects-v2 --profile kofra-read --no-cli-pager --no-paginate \
   --bucket "$bucket" --prefix "$prefix" --max-keys 10 --query 'Contents[].Key' --output json
 ```
 
+If your object is missing from the first page, narrow the prefix and run the listing again.
+
 In a POSIX shell, replace both placeholders below. Use the complete key, including any prefix.
 Keep the quotes around the value so the shell preserves spaces in the key.
 
@@ -42,7 +44,8 @@ download_dir=$(mktemp -d "${TMPDIR:-/tmp}/kofra-download.XXXXXXXX") &&
 ```
 
 The final line gives the path to the downloaded file. The command creates a new local directory for
-each download, so it leaves existing files alone.
+each download, so it leaves existing files alone. You can rename the downloaded file to give it its
+original name and extension.
 
 ## If the download fails
 
