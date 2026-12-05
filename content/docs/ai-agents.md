@@ -43,6 +43,8 @@ Both tools only read. They never change anything and never fetch other sites.
 
 To go from an agent's bucket check to a verified S3 upload, follow
 [Upload your first object](https://mcp.kofra.app/docs/first-object.md).
+If your object is already in Kofra, follow
+[Download an object with a read-only S3 key](https://mcp.kofra.app/docs/read-only-download.md).
 
 ## Workspace management
 

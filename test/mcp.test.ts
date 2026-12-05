@@ -108,6 +108,17 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 			expect(none.structuredContent).toEqual({ results: [], total: 0 });
 		});
 
+		it('finds the read-only S3 download guide from a customer query', async () => {
+			const found = await tool('docs_search', {
+				query: 'download an object with a read-only S3 key',
+				limit: 1
+			});
+			expect(found.isError ?? false).toBe(false);
+			expect(found.structuredContent?.results).toEqual([
+				expect.objectContaining({ slug: 'read-only-download' })
+			]);
+		});
+
 		it('docs_read returns a real error page as Markdown', async () => {
 			const r = await tool('docs_read', { slug: 'errors/bucket_not_found' });
 			expect(r.isError ?? false).toBe(false);
