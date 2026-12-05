@@ -22,12 +22,8 @@ on:
 permissions:
   contents: read
 
-# PR runs cancel superseded runs of the same PR. Every other event gets its
-# own group (run id): a shared group would cancel older PENDING runs even
-# with cancel-in-progress false.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# Let overlapping runs finish independently so every PR event can report ci-ok,
+# including multiple events for the same head SHA.
 
 env:
   WRANGLER_SEND_METRICS: 'false'

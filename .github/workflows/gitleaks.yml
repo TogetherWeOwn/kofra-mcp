@@ -19,11 +19,8 @@ on:
 permissions:
   contents: read
 
-# PR runs cancel superseded runs of the same PR; every other event gets its
-# own group so no main or queue run is ever cancelled (see ci.yml).
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# Let overlapping runs finish independently so every PR event can report gitleaks,
+# including multiple events for the same head SHA.
 
 jobs:
   gitleaks:
