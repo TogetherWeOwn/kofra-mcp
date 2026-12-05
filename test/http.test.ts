@@ -231,12 +231,33 @@ describe('HTTP routes', () => {
 	});
 
 	it('answers HEAD without a body and refuses other methods on static routes', async () => {
-		const head = await call('/llms.txt', { method: 'HEAD' });
-		expect(head.status).toBe(200);
-		expect(await head.text()).toBe('');
-		const post = await call('/llms.txt', { method: 'POST' });
-		expect(post.status).toBe(405);
-		expect(post.headers.get('Allow')).toBe('GET, HEAD');
+		const cases = [
+			['/', 200, 'text/plain'],
+			['/robots.txt', 200, 'text/plain'],
+			['/llms.txt', 200, 'text/markdown'],
+			['/.well-known/mcp.json', 200, 'application/json'],
+			['/docs/overview.md', 200, 'text/markdown'],
+			['/docs/absent.md', 404, 'text/plain']
+		] as const;
+		for (const [path, status, type] of cases) {
+			const head = await call(path, { method: 'HEAD' });
+			expect(head.status).toBe(status);
+			expect(head.headers.get('Content-Type')).toBe(`${type}; charset=utf-8`);
+			expect(head.headers.get('Cache-Control')).toBe(
+				status === 200 ? 'public, max-age=3600' : 'no-store'
+			);
+			expect(head.body).toBeNull();
+
+			const post = await call(path, { method: 'POST' });
+			expect(post.status).toBe(405);
+			expect(post.headers.get('Allow')).toBe('GET, HEAD');
+			expect(post.headers.get('Cache-Control')).toBe('no-store');
+			expect(await post.text()).toBe('Method not allowed\n');
+		}
+		const unmatched = await call('/absent', { method: 'POST' });
+		expect(unmatched.status).toBe(404);
+		expect(unmatched.headers.get('Allow')).toBeNull();
+		expect(await unmatched.text()).toBe('Not found\n');
 	});
 });
 

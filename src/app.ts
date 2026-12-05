@@ -85,9 +85,10 @@ const CORS_HEADERS = {
 
 const PUBLIC_CACHE = 'public, max-age=3600';
 const NO_STORE = 'no-store';
+const NOT_FOUND = 'Not found\n';
 
 /** Only a successful static answer may be cached; anything else is no-store. */
-function text(body: string, type: string, status = 200, extra: HeadersInit = {}): Response {
+function text(body: string | null, type: string, status = 200, extra: HeadersInit = {}): Response {
 	return new Response(body, {
 		status,
 		headers: {
@@ -99,7 +100,7 @@ function text(body: string, type: string, status = 200, extra: HeadersInit = {})
 	});
 }
 
-const notFound = () => text('Not found\n', 'text/plain', 404);
+const notFound = () => text(NOT_FOUND, 'text/plain', 404);
 
 /** Discovery files name the production origin; a preview serves its own. */
 function rebase(body: string, origin: string): string {
@@ -113,24 +114,37 @@ const INDEX_TEXT =
 	'Pages as Markdown: /llms.txt\n' +
 	'MCP discovery: /.well-known/mcp.json\n';
 
-function staticRoute(request: Request, url: URL): Response | undefined {
+function staticRoute(method: string, url: URL): Response | undefined {
 	const path = url.pathname;
-	let res: Response | undefined;
-	if (path === '/') res = text(INDEX_TEXT, 'text/plain');
-	else if (path === '/robots.txt') res = text(content.discovery.robotsTxt, 'text/plain');
-	else if (path === '/llms.txt')
-		res = text(rebase(content.discovery.llmsTxt, url.origin), 'text/markdown');
-	else if (path === '/.well-known/mcp.json')
-		res = text(rebase(content.discovery.mcpJson, url.origin), 'application/json');
-	else if (path.startsWith(`${DOCS_ROUTE}/`) && path.endsWith('.md')) {
+	let body: string;
+	let type = 'text/plain';
+	let status = 200;
+	let rebaseLinks = false;
+	if (path === '/') body = INDEX_TEXT;
+	else if (path === '/robots.txt') body = content.discovery.robotsTxt;
+	else if (path === '/llms.txt') {
+		body = content.discovery.llmsTxt;
+		type = 'text/markdown';
+		rebaseLinks = true;
+	} else if (path === '/.well-known/mcp.json') {
+		body = content.discovery.mcpJson;
+		type = 'application/json';
+		rebaseLinks = true;
+	} else if (path.startsWith(`${DOCS_ROUTE}/`) && path.endsWith('.md')) {
 		const page = pagesBySlug.get(path.slice(DOCS_ROUTE.length + 1, -'.md'.length));
-		res = page ? text(page.text, 'text/markdown') : notFound();
-	}
-	if (!res) return undefined;
-	if (request.method === 'GET') return res;
-	if (request.method === 'HEAD')
-		return new Response(null, { status: res.status, headers: res.headers });
-	return text('Method not allowed\n', 'text/plain', 405, { Allow: 'GET, HEAD' });
+		if (page) {
+			body = page.text;
+			type = 'text/markdown';
+		} else {
+			body = NOT_FOUND;
+			status = 404;
+		}
+	} else return undefined;
+
+	if (method === 'HEAD') return text(null, type, status);
+	if (method !== 'GET')
+		return text('Method not allowed\n', 'text/plain', 405, { Allow: 'GET, HEAD' });
+	return text(rebaseLinks ? rebase(body, url.origin) : body, type, status);
 }
 
 type RouteReply = {
@@ -178,7 +192,7 @@ async function route(
 		}
 		return { response: await mcp(request, env, ctx), mcpOrigin: origin };
 	}
-	return { response: staticRoute(request, url) ?? notFound() };
+	return { response: staticRoute(request.method, url) ?? notFound() };
 }
 
 /** Names the deployed Worker version, so a release smoke can tell it is testing the new one. */
