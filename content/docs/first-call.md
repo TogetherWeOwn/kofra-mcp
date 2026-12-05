@@ -31,7 +31,7 @@ scopes and bucket restrictions.
 | `insufficient_scope` | Compare the token's scopes with the scope listed in the tool description. For the bucket read below, use `buckets:read`. |
 | `role_forbidden` | Ask a workspace Owner or Admin to check whether your role allows the operation. |
 | `bucket_not_allowed` or `bucket_not_found` | Check the workspace, the exact bucket name and the token's bucket restrictions. With `buckets:read`, call `buckets_list` to see the buckets visible to the token. |
-| `internal_error` or `contact Kofra support` | Send Kofra support the `Kofra request ID: req_...` at the end of the tool error. It identifies the failed request without sharing your token. |
+| `internal_error` or `contact Kofra support` | If the tool error ends with `Kofra request ID: req_...`, send that ID to Kofra support. It identifies the failed request without sharing your token. |
 
 ## Verify the first bucket read
 
