@@ -7,6 +7,21 @@ import { unstable_readConfig } from 'wrangler';
 
 it('calls the mock Kofra API from workerd and refuses upstream redirects', async () => {
 	const authorization = 'Bearer mock-kofra-api-token';
+	const bucket = {
+		name: 'codex-test',
+		created_at: '2026-11-19T10:00:00Z',
+		stored_bytes: 0,
+		object_count: 0
+	};
+	const identity = {
+		id: 'tok_01jd3p5d9v1n6z8r0t2v4x6y8a',
+		workspace_id: 'ws_test',
+		scopes: ['buckets:read'],
+		buckets: [bucket.name],
+		allowed_ips: null,
+		agent: true,
+		expires_at: null
+	};
 	const fetched = [];
 	const { compatibility_date, compatibility_flags } = unstable_readConfig({});
 	const dist = new URL('../dist/', import.meta.url);
@@ -36,8 +51,14 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 						type: 'fetcher',
 						handler: (request) => {
 							fetched.push([request.url, request.headers.get('Authorization')]);
+							if (request.url === 'https://api.kofra.app/v1/tokens/verify') {
+								return Response.json(identity);
+							}
+							if (request.url === `https://api.kofra.app/v1/buckets/${bucket.name}`) {
+								return Response.json(bucket);
+							}
 							if (request.url === 'https://api.kofra.app/v1/buckets') {
-								return Response.json({ data: [], next_cursor: null });
+								return Response.json({ data: [bucket], next_cursor: null });
 							}
 							return new Response(null, {
 								status: 302,
@@ -56,15 +77,23 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 				requestInit: { headers: { Authorization: authorization } }
 			})
 		);
+		const whoami = await client.callTool({ name: 'whoami', arguments: {} });
+		assert.equal(whoami.isError, undefined);
+		assert.deepEqual(JSON.parse(whoami.content[0].text), identity);
+		const get = await client.callTool({ name: 'bucket_get', arguments: { bucket: bucket.name } });
+		assert.equal(get.isError, undefined);
+		assert.deepEqual(JSON.parse(get.content[0].text), bucket);
 		const list = await client.callTool({ name: 'buckets_list', arguments: {} });
-		assert.deepEqual(list.content, [{ type: 'text', text: '{"data":[],"next_cursor":null}' }]);
 		assert.equal(list.isError, undefined);
+		assert.deepEqual(JSON.parse(list.content[0].text), { data: [bucket], next_cursor: null });
 		const redirect = await client.callTool({
 			name: 'bucket_get',
 			arguments: { bucket: 'backups' }
 		});
 		assert.equal(redirect.isError, true);
 		assert.deepEqual(fetched, [
+			['https://api.kofra.app/v1/tokens/verify', authorization],
+			[`https://api.kofra.app/v1/buckets/${bucket.name}`, authorization],
 			['https://api.kofra.app/v1/buckets', authorization],
 			['https://api.kofra.app/v1/buckets/backups', authorization]
 		]);
