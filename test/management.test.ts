@@ -221,6 +221,41 @@ describe('management tool execution', () => {
 		}
 	});
 
+	it('points read-only accounts to Billing and the plans guide', async () => {
+		const replies = [problem(403, 'account_read_only'), problem(409, 'bucket_limit_reached')];
+		upstream(() => replies.shift() ?? new Response(null, { status: 500 }));
+		const client = await connect('modern', AUTH);
+		const create = async () => {
+			const result = await client.callTool({
+				name: 'bucket_create',
+				arguments: { name: 'backups' }
+			});
+			expect(result.isError).toBe(true);
+			return (result.content as { text: string }[])[0]?.text ?? '';
+		};
+		try {
+			const readOnly = await create();
+			expect(readOnly).toMatch(/^account_read_only: Account is read-only\. Resolve the reason /);
+			expect(readOnly).toContain(
+				'(often a payment); writes work again as soon as the account is active. If the reason is a payment, a workspace Owner can settle it in Billing at https://console.kofra.app/billing. To compare plans first, call docs_read with slug storage-plans.'
+			);
+			expect(readOnly).not.toContain(TOKEN);
+			const limit = await create();
+			expect(limit).toBe(
+				'bucket_limit_reached: Too many buckets. Delete a bucket you no longer use, then create the new one.'
+			);
+			const plans = await client.callTool({
+				name: 'docs_read',
+				arguments: { slug: 'storage-plans' }
+			});
+			expect(plans.structuredContent).toMatchObject({
+				text: expect.stringContaining('https://console.kofra.app/billing')
+			});
+		} finally {
+			await client.close();
+		}
+	});
+
 	it('isolates concurrent calls and sends credentials only to the API', async () => {
 		const requests = upstream((request) =>
 			request.headers.get('Authorization') === AUTH
