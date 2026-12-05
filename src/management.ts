@@ -12,6 +12,8 @@ const API_ORIGINS: ReadonlySet<string> = new Set([API_ORIGIN, 'https://api-stagi
 const API_TIMEOUT_MS = 15_000;
 const MAX_API_BYTES = 2 * 1024 * 1024;
 const MAX_PAGE_SIZE = 200;
+const DEFAULT_USAGE_PAGE_SIZE = 50;
+const UTC_DAY_MS = 86_400_000;
 
 export function parseToken(value: string | null | undefined): string | undefined {
 	if (value && value.length <= 512 && /^[A-Za-z0-9._~+/-]+=*$/.test(value)) return value;
@@ -237,10 +239,6 @@ function safeError(error: unknown, operation: 'read' | 'write'): CallToolResult 
 	);
 }
 
-function dayBefore(day: string): string {
-	return new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-}
-
 function callOptions(signal: AbortSignal, idempotencyKey?: string): CallOptions {
 	return { signal: AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]), idempotencyKey };
 }
@@ -433,12 +431,18 @@ export function registerManagementTools(
 		},
 		({ start_date, end_date, limit, cursor }, { mcpReq }) => {
 			if (end_date < start_date) return fail('end_date must be on or after start_date.');
+			const start = Date.parse(`${start_date}T00:00:00Z`);
+			const after = new Date(start - UTC_DAY_MS).toISOString().slice(0, 10);
+			const rangeDays = (Date.parse(`${end_date}T00:00:00Z`) - start) / UTC_DAY_MS + 1;
+			// The API returns at most one row per day, in ascending order. A full
+			// range-sized page has reached the end date even if some days are missing.
+			const pageLimit = rangeDays < (limit ?? DEFAULT_USAGE_PAGE_SIZE) ? rangeDays : limit;
 			return run(
 				'read',
 				mcpReq.signal,
 				async (options) => {
 					const response = usagePage.parse(
-						await api.usage.days({ after: dayBefore(start_date), limit, cursor }, options)
+						await api.usage.days({ after, limit: pageLimit, cursor }, options)
 					);
 					return {
 						data: response.data.filter(({ day }) => day >= start_date && day <= end_date),

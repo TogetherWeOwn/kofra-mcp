@@ -404,40 +404,53 @@ describe('management tool execution', () => {
 		}
 	});
 
-	it('returns an empty result or the matching day for a one-day range', async () => {
-		const day = {
-			day: '2026-11-01',
-			status: 'provisional',
-			peak_stored_bytes: 10,
-			uploaded_bytes: 20,
-			downloaded_bytes: 30,
-			requests_approx: 5
-		};
-		upstream((r) =>
-			Response.json(
-				r.url.endsWith('after=2026-10-31')
-					? { data: [day], next_cursor: 'more-days' }
-					: { data: [], next_cursor: null }
-			)
-		);
-		const client = await connect('modern', AUTH);
-		try {
-			for (const [date, data] of [
-				['2026-11-01', [day]],
-				['2026-11-02', []]
-			] as const) {
-				const response = await client.callTool({
-					name: 'usage_get',
-					arguments: { start_date: date, end_date: date }
+	it.each(['legacy', 'modern'] as const)(
+		'fetches one upstream row for a one-day range (%s)',
+		async (era) => {
+			const totals = {
+				status: 'provisional',
+				peak_stored_bytes: 10,
+				uploaded_bytes: 20,
+				downloaded_bytes: 30,
+				requests_approx: 5
+			};
+			const days = Array.from({ length: 60 }, (_, offset) => ({
+				day: new Date(Date.UTC(2026, 10, offset + 1)).toISOString().slice(0, 10),
+				...totals
+			})).filter(({ day }) => day !== '2026-11-02');
+			const requests = upstream(({ url }) => {
+				const params = new URL(url).searchParams;
+				const after = params.get('after') ?? '';
+				const available = days.filter(({ day }) => day > after);
+				const limit = Number(params.get('limit') ?? 50);
+				return Response.json({
+					data: available.slice(0, limit),
+					next_cursor: available.length > limit ? 'more-days' : null
 				});
-				expect(response.content).toEqual([
-					{ type: 'text', text: JSON.stringify({ data, next_cursor: null }) }
+			});
+			const client = await connect(era, AUTH);
+			try {
+				for (const [date, data] of [
+					['2026-11-01', [days[0]]],
+					['2026-11-02', []]
+				] as const) {
+					const response = await client.callTool({
+						name: 'usage_get',
+						arguments: { start_date: date, end_date: date }
+					});
+					expect(response.content).toEqual([
+						{ type: 'text', text: JSON.stringify({ data, next_cursor: null }) }
+					]);
+				}
+				expect(requests.map(({ url }) => new URL(url).searchParams.get('limit'))).toEqual([
+					'1',
+					'1'
 				]);
+			} finally {
+				await client.close();
 			}
-		} finally {
-			await client.close();
 		}
-	});
+	);
 
 	it('never caches MCP responses over HTTP', async () => {
 		const response = await call('/mcp', { headers: { Authorization: AUTH } });
