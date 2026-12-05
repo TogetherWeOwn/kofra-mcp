@@ -184,6 +184,27 @@ const createKeyInput = z.strictObject({
 		)
 });
 
+// Stateless HTTP creates a server per request. Reuse the schemas across registrations.
+const emptyInput = z.strictObject({});
+const getBucketInput = z.strictObject({ bucket: bucketName });
+const createBucketInput = z.strictObject({ name: bucketName, idempotency_key: requestKey });
+const deleteBucketInput = z.strictObject({
+	bucket: bucketName,
+	confirm: z.boolean(),
+	idempotency_key: requestKey
+});
+const deletedBucket = z.strictObject({ deleted: z.literal(true), bucket: bucketName });
+const rotateKeyInput = z.strictObject({ key_id: keyId });
+const revokeKeyInput = z.strictObject({
+	key_id: keyId,
+	confirm: z.boolean(),
+	idempotency_key: requestKey
+});
+const revokedKey = z.strictObject({ revoked: z.literal(true), key_id: keyId });
+const usageRangeInput = paging.extend({ start_date: date, end_date: date });
+const bucketPage = page(bucket);
+const keyPage = page(key);
+
 const fail = (text: string): CallToolResult => ({
 	content: [{ type: 'text', text }],
 	isError: true
@@ -258,14 +279,14 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(args, { mcpReq }) =>
-			run(mcpReq.signal, (options) => api.buckets.list(args, options), page(bucket))
+			run(mcpReq.signal, (options) => api.buckets.list(args, options), bucketPage)
 	);
 
 	server.registerTool(
 		'bucket_get',
 		{
 			description: 'Read one bucket and its stored bytes and object count. Requires buckets:read.',
-			inputSchema: z.strictObject({ bucket: bucketName }),
+			inputSchema: getBucketInput,
 			annotations: READ
 		},
 		(args, { mcpReq }) => run(mcpReq.signal, (options) => api.buckets.get(args, options), bucket)
@@ -275,7 +296,7 @@ export function registerManagementTools(
 		'bucket_create',
 		{
 			description: 'Create an empty bucket with the given name. Requires buckets:write.',
-			inputSchema: z.strictObject({ name: bucketName, idempotency_key: requestKey }),
+			inputSchema: createBucketInput,
 			annotations: CREATE
 		},
 		({ name, idempotency_key }, { mcpReq }) =>
@@ -292,11 +313,7 @@ export function registerManagementTools(
 		{
 			description:
 				'Permanently delete an empty bucket and its access grants. Requires buckets:delete, explicit user approval and signed-in console confirmation.',
-			inputSchema: z.strictObject({
-				bucket: bucketName,
-				confirm: z.boolean(),
-				idempotency_key: requestKey
-			}),
+			inputSchema: deleteBucketInput,
 			annotations: DELETE
 		},
 		({ bucket, confirm, idempotency_key }, { mcpReq }) => {
@@ -308,7 +325,7 @@ export function registerManagementTools(
 					if (result !== undefined) throw new Error('Expected an empty deletion response');
 					return { deleted: true, bucket };
 				},
-				z.strictObject({ deleted: z.literal(true), bucket: bucketName }),
+				deletedBucket,
 				idempotency_key
 			);
 		}
@@ -322,7 +339,7 @@ export function registerManagementTools(
 			inputSchema: paging,
 			annotations: READ
 		},
-		(args, { mcpReq }) => run(mcpReq.signal, (options) => api.keys.list(args, options), page(key))
+		(args, { mcpReq }) => run(mcpReq.signal, (options) => api.keys.list(args, options), keyPage)
 	);
 
 	server.registerTool(
@@ -345,7 +362,7 @@ export function registerManagementTools(
 		{
 			description:
 				'Find the console page to create a replacement S3 access key with the same grants. Requires keys:write.',
-			inputSchema: z.strictObject({ key_id: keyId }),
+			inputSchema: rotateKeyInput,
 			annotations: READ
 		},
 		(_args, { mcpReq }) =>
@@ -360,11 +377,7 @@ export function registerManagementTools(
 		{
 			description:
 				'Permanently revoke an S3 access key, including its presigned URLs. Requires keys:write and explicit user approval.',
-			inputSchema: z.strictObject({
-				key_id: keyId,
-				confirm: z.boolean(),
-				idempotency_key: requestKey
-			}),
+			inputSchema: revokeKeyInput,
 			annotations: DELETE
 		},
 		({ key_id, confirm, idempotency_key }, { mcpReq }) => {
@@ -376,7 +389,7 @@ export function registerManagementTools(
 					if (result !== undefined) throw new Error('Expected an empty revocation response');
 					return { revoked: true, key_id };
 				},
-				z.strictObject({ revoked: z.literal(true), key_id: keyId }),
+				revokedKey,
 				idempotency_key
 			);
 		}
@@ -387,7 +400,7 @@ export function registerManagementTools(
 		{
 			description:
 				'Read current workspace storage, upload capacity and reset time, and download allowance. Requires usage:read.',
-			inputSchema: z.strictObject({}),
+			inputSchema: emptyInput,
 			annotations: READ
 		},
 		(_args, { mcpReq }) => run(mcpReq.signal, (options) => api.usage.get({}, options), currentUsage)
@@ -398,7 +411,7 @@ export function registerManagementTools(
 		{
 			description:
 				'Read daily peak stored bytes, egress (downloaded bytes) and uploads for an inclusive UTC date range. Requires usage:read.',
-			inputSchema: paging.extend({ start_date: date, end_date: date }),
+			inputSchema: usageRangeInput,
 			annotations: READ
 		},
 		({ start_date, end_date, limit, cursor }, { mcpReq }) => {
@@ -426,7 +439,7 @@ export function registerManagementTools(
 		{
 			description:
 				'Inspect the current token ID, workspace, effective scopes, bucket restrictions, IP restrictions, agent flag and expiry. Requires a valid token.',
-			inputSchema: z.strictObject({}),
+			inputSchema: emptyInput,
 			annotations: READ
 		},
 		(_args, { mcpReq }) => run(mcpReq.signal, verifyToken, tokenInfo)
