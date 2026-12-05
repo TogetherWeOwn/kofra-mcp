@@ -222,7 +222,14 @@ describe('management tool execution', () => {
 	});
 
 	it('points read-only accounts to Billing and the plans guide', async () => {
-		const replies = [problem(403, 'account_read_only'), problem(409, 'bucket_limit_reached')];
+		const ID = 'req_01jd3k9v6q2m8x4t7r5n0b1c2d';
+		const replies = [
+			Response.json(
+				{ status: 403, code: 'account_read_only', detail: `Bearer ${TOKEN}`, request_id: ID },
+				{ status: 403 }
+			),
+			problem(409, 'bucket_limit_reached')
+		];
 		upstream(() => replies.shift() ?? new Response(null, { status: 500 }));
 		const client = await connect('modern', AUTH);
 		const create = async () => {
@@ -237,8 +244,10 @@ describe('management tool execution', () => {
 			const readOnly = await create();
 			expect(readOnly).toMatch(/^account_read_only: Account is read-only\. Resolve the reason /);
 			expect(readOnly).toContain(
-				'(often a payment); writes work again as soon as the account is active. If the reason is a payment, a workspace Owner can settle it in Billing at https://console.kofra.app/billing. To compare plans first, call docs_read with slug storage-plans.'
+				'(often a payment); writes work again as soon as the account is active. If the reason is a payment, anyone who can manage billing, or a workspace Owner, can settle it in Billing at https://console.kofra.app/billing. For plans and billing steps, call docs_read with slug storage-plans.'
 			);
+			// The billing step comes before the request ID suffix.
+			expect(readOnly.endsWith(`slug storage-plans. Kofra request ID: ${ID}.`)).toBe(true);
 			expect(readOnly).not.toContain(TOKEN);
 			const limit = await create();
 			expect(limit).toBe(

@@ -218,7 +218,7 @@ const notConfirmed = () => fail('Set confirm to true only after the user approve
 const BILLING_NEXT_STEP: ReadonlyMap<string, string> = new Map([
 	[
 		'account_read_only',
-		'If the reason is a payment, a workspace Owner can settle it in Billing at https://console.kofra.app/billing. To compare plans first, call docs_read with slug storage-plans.'
+		'If the reason is a payment, anyone who can manage billing, or a workspace Owner, can settle it in Billing at https://console.kofra.app/billing. For plans and billing steps, call docs_read with slug storage-plans.'
 	]
 ]);
 
