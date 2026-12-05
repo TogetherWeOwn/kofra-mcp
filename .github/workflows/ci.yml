@@ -8,7 +8,7 @@ name: ci
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
   # Merge queue validation: every required check must report on the queue's
   # temporary merge commit.
   merge_group:
@@ -22,8 +22,12 @@ on:
 permissions:
   contents: read
 
-# Let overlapping runs finish independently so every PR event can report ci-ok,
-# including multiple events for the same head SHA.
+# Drafts already run CI. Marking a PR ready leaves those checks in place.
+# Include the run ID so repeated events on the same head cannot displace
+# one another, even while pending.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_id }}
+  cancel-in-progress: false
 
 env:
   WRANGLER_SEND_METRICS: 'false'
