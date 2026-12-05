@@ -115,13 +115,26 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 			}
 		});
 
+		it('docs_search keeps ranking by the query when a commercial word also matches pages', async () => {
+			for (const [query, slug] of [
+				['subscribe events', 'api/events.list'],
+				['free space bucket', 'errors/bucket_not_empty']
+			] as const) {
+				const r = await tool('docs_search', { query, limit: 1 });
+				expect(r.structuredContent?.results, query).toMatchObject([{ slug }]);
+			}
+		});
+
 		it('docs_search points a query with no match to the plans and setup guides', async () => {
 			const r = await tool('docs_search', { query: 'zzzunmatched' });
 			expect(r.isError ?? false).toBe(false);
 			expect(r.structuredContent).toEqual({ results: [], total: 0 });
 			expect(r.content).toEqual([{ type: 'text', text: TEXT_NO_RESULTS }]);
-			expect(TEXT_NO_RESULTS).toContain('storage-plans');
-			expect(content.pages.map((p) => p.slug)).toContain('storage-plans');
+			const slugs = content.pages.map((p) => p.slug);
+			for (const slug of ['storage-plans', 'ai-agents']) {
+				expect(TEXT_NO_RESULTS).toContain(slug);
+				expect(slugs).toContain(slug);
+			}
 		});
 
 		it('docs_search returns slug, title, uri and snippet, honours limit and is deterministic', async () => {

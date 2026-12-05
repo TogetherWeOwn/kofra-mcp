@@ -13,8 +13,9 @@ const SNIPPET_CHARS = 240;
 const TITLE_BOOST = 1;
 
 // People ask about money in words the pricing and billing guide never uses
-// ("free", "invoice", "fees"). A query that holds one of these words also
-// searches for the guide's own vocabulary.
+// ("free", "invoice", "fees"). A query that matches no page and holds one of
+// these words is searched again with the guide's own vocabulary. Adding the
+// aliases to a query that already matches would let them outrank its pages.
 const COMMERCIAL_WORDS: ReadonlySet<string> = new Set([
 	'card',
 	'charge',
@@ -43,14 +44,7 @@ export interface SearchHit {
 	snippet: string;
 }
 
-/**
- * Ranks pages for a free-text query with BM25 over the build-time index.
- * Ties break on slug, so the order is deterministic.
- */
-export function search(query: string, limit: number): { hits: SearchHit[]; total: number } {
-	const terms = new Set(tokenize(query));
-	if (Array.from(terms, (term) => COMMERCIAL_WORDS.has(term)).includes(true))
-		for (const alias of COMMERCIAL_ALIASES) terms.add(alias);
+function scoreTerms(terms: ReadonlySet<string>): Map<number, number> {
 	const { index, pages } = content;
 	const n = pages.length;
 	const scores = new Map<number, number>();
@@ -68,6 +62,21 @@ export function search(query: string, limit: number): { hits: SearchHit[]; total
 			scores.set(doc, (scores.get(doc) ?? 0) + s);
 		}
 	}
+	return scores;
+}
+
+/**
+ * Ranks pages for a free-text query with BM25 over the build-time index.
+ * Ties break on slug, so the order is deterministic.
+ */
+export function search(query: string, limit: number): { hits: SearchHit[]; total: number } {
+	let terms: ReadonlySet<string> = new Set(tokenize(query));
+	let scores = scoreTerms(terms);
+	if (scores.size === 0 && [...terms].some((term) => COMMERCIAL_WORDS.has(term))) {
+		terms = new Set(COMMERCIAL_ALIASES);
+		scores = scoreTerms(terms);
+	}
+	const { pages } = content;
 	const ranked = [...scores]
 		.map(([doc, score]) => ({ page: pages[doc] as Page, score: Math.round(score * 1e4) / 1e4 }))
 		.sort((a, b) => b.score - a.score || (a.page.slug < b.page.slug ? -1 : 1));
