@@ -68,7 +68,7 @@ export async function withRequestTelemetry(
 	request: Request,
 	ctx: ExecutionContext,
 	route: string,
-	respond: () => Promise<Response>
+	respond: (requestId: string) => Promise<Response>
 ): Promise<Response> {
 	const requestId = crypto.randomUUID();
 	const method = methods.has(request.method) ? request.method : 'OTHER';
@@ -77,7 +77,7 @@ export async function withRequestTelemetry(
 	} catch {
 		// A runtime telemetry error must not throw an HTTP exception with ingress metadata.
 	}
-	const response = await respond();
+	const response = await respond(requestId);
 	try {
 		const record = ctx.exports?.RequestLog;
 		if (record) {
@@ -89,11 +89,5 @@ export async function withRequestTelemetry(
 	} catch {
 		// Obtaining the stub or invoking the method can also fail synchronously.
 	}
-	const headers = new Headers(response.headers);
-	headers.set(REQUEST_ID_HEADER, requestId);
-	return new Response(response.body, {
-		status: response.status,
-		statusText: response.statusText,
-		headers
-	});
+	return response;
 }

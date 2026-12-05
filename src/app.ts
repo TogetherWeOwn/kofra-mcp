@@ -83,21 +83,6 @@ const CORS_HEADERS = {
 	'Access-Control-Max-Age': '86400'
 };
 
-function mcpResponse(response: Response, origin: string | null): Response {
-	const headers = new Headers(response.headers);
-	headers.set('Cache-Control', NO_STORE);
-	headers.append('Vary', 'Origin, Authorization');
-	if (origin !== null) {
-		headers.set('Access-Control-Allow-Origin', origin);
-		for (const [k, v] of Object.entries(CORS_HEADERS)) headers.set(k, v);
-	}
-	return new Response(response.body, {
-		status: response.status,
-		statusText: response.statusText,
-		headers
-	});
-}
-
 const PUBLIC_CACHE = 'public, max-age=3600';
 const NO_STORE = 'no-store';
 
@@ -148,28 +133,42 @@ function staticRoute(request: Request, url: URL): Response | undefined {
 	return text('Method not allowed\n', 'text/plain', 405, { Allow: 'GET, HEAD' });
 }
 
+type RouteReply = {
+	response: Response;
+	// Undefined for static responses and rejected origins, null for non-browser MCP callers.
+	mcpOrigin?: string | null;
+};
+
 async function route(
 	request: Request,
 	url: URL,
 	env: Env,
 	ctx: ExecutionContext
-): Promise<Response> {
+): Promise<RouteReply> {
 	if (url.pathname === DOCS_ROUTE || url.pathname === MANAGEMENT_ROUTE) {
 		const origin = acceptedOrigin(request, url);
-		if (origin === false) return text('Forbidden: Origin not allowed\n', 'text/plain', 403);
+		if (origin === false)
+			return { response: text('Forbidden: Origin not allowed\n', 'text/plain', 403) };
 		if (request.method === 'OPTIONS')
-			return mcpResponse(new Response(null, { status: 204 }), origin);
+			return { response: new Response(null, { status: 204 }), mcpOrigin: origin };
 		let mcp = docsMcp;
 		if (url.pathname === MANAGEMENT_ROUTE) {
 			const api = apiOrigin(env);
 			// A deployment naming an unknown API origin serves no workspace tools.
-			if (!api) return mcpResponse(text('Service unavailable\n', 'text/plain', 503), origin);
+			if (!api)
+				return {
+					response: text('Service unavailable\n', 'text/plain', 503),
+					mcpOrigin: origin
+				};
 			const token = bearerToken(request);
 			mcp = anonymousMcp;
 			if (token) {
 				const version = versionId(env);
 				if (!env.PRIVATE_API || !version)
-					return mcpResponse(text('Service unavailable\n', 'text/plain', 503), origin);
+					return {
+						response: text('Service unavailable\n', 'text/plain', 503),
+						mcpOrigin: origin
+					};
 				const transport = privateApi(env.PRIVATE_API, version, api);
 				mcp = createMcpHandler(() => createServer({ token, origin: api, transport }), {
 					...mcpOptions,
@@ -177,9 +176,9 @@ async function route(
 				});
 			}
 		}
-		return mcpResponse(await mcp(request, env, ctx), origin);
+		return { response: await mcp(request, env, ctx), mcpOrigin: origin };
 	}
-	return staticRoute(request, url) ?? notFound();
+	return { response: staticRoute(request, url) ?? notFound() };
 }
 
 /** Names the deployed Worker version, so a release smoke can tell it is testing the new one. */
@@ -194,20 +193,31 @@ function versionId(env: unknown): string | undefined {
 	return typeof id === 'string' && /^[0-9a-f-]{1,64}$/.test(id) ? id : undefined;
 }
 
-/**
- * Copies a response with X-Robots-Tag set (handler responses may be
- * immutable). Error answers, including the MCP handler's, are never cached.
- */
-export function withNoindex(response: Response, version?: string): Response {
-	const headers = new Headers(response.headers);
+/** Copy potentially immutable handler headers once, keeping the original body stream. */
+function finalizeResponse(
+	{ response, mcpOrigin }: RouteReply,
+	requestId: string,
+	version?: string
+) {
+	const result = new Response(response.body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers: response.headers
+	});
+	const { headers } = result;
+	if (mcpOrigin !== undefined) {
+		headers.set('Cache-Control', NO_STORE);
+		headers.append('Vary', 'Origin, Authorization');
+		if (mcpOrigin !== null) {
+			headers.set('Access-Control-Allow-Origin', mcpOrigin);
+			for (const [k, v] of Object.entries(CORS_HEADERS)) headers.set(k, v);
+		}
+	}
+	headers.set(REQUEST_ID_HEADER, requestId);
 	headers.set('X-Robots-Tag', ROBOTS_HEADER_VALUE);
 	if (version) headers.set(VERSION_HEADER, version);
 	if (response.status >= 400) headers.set('Cache-Control', NO_STORE);
-	return new Response(response.body, {
-		status: response.status,
-		statusText: response.statusText,
-		headers
-	});
+	return result;
 }
 
 /** The Worker's fetch handler; src/index.ts exports it as the default. */
@@ -216,13 +226,14 @@ export const handler = {
 		const url = new URL(request.url);
 		const { pathname } = url;
 		const label = pathname === DOCS_ROUTE || pathname === MANAGEMENT_ROUTE ? pathname : 'public';
-		const response = await withRequestTelemetry(request, ctx, label, async () => {
+		return withRequestTelemetry(request, ctx, label, async (requestId) => {
+			let reply: RouteReply;
 			try {
-				return await route(request, url, env, ctx);
+				reply = await route(request, url, env, ctx);
 			} catch {
-				return text('Internal error\n', 'text/plain', 500);
+				reply = { response: text('Internal error\n', 'text/plain', 500) };
 			}
+			return finalizeResponse(reply, requestId, versionId(env));
 		});
-		return withNoindex(response, versionId(env));
 	}
 } satisfies ExportedHandler<Env>;
