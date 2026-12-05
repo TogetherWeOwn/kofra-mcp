@@ -5,6 +5,8 @@ import { localhostAllowedOrigins } from '@modelcontextprotocol/server';
 import { createMcpHandler } from 'agents/mcp/server';
 import { content, pagesBySlug } from './content';
 import { apiOrigin, bearerToken } from './management';
+import { withRequestTelemetry, REQUEST_ID_HEADER } from './observability';
+import { privateApi } from './private-api';
 import { createServer } from './server';
 
 const DOCS_ROUTE = '/docs';
@@ -68,25 +70,16 @@ const mcpOptions = {
 	corsOptions: false as const
 };
 const docsMcp = createMcpHandler(() => createServer(), { ...mcpOptions, route: DOCS_ROUTE });
-// One workspace handler per allowed Kofra API origin (production or staging).
-const managementMcp = new Map<string, ReturnType<typeof createMcpHandler>>();
-function managementHandler(api: string): ReturnType<typeof createMcpHandler> {
-	let mcp = managementMcp.get(api);
-	if (!mcp) {
-		mcp = createMcpHandler(({ requestInfo }) => createServer(bearerToken(requestInfo), api), {
-			...mcpOptions,
-			route: MANAGEMENT_ROUTE
-		});
-		managementMcp.set(api, mcp);
-	}
-	return mcp;
-}
+const anonymousMcp = createMcpHandler(() => createServer(), {
+	...mcpOptions,
+	route: MANAGEMENT_ROUTE
+});
 
 const CORS_HEADERS = {
 	'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
 	'Access-Control-Allow-Headers':
 		'Content-Type, Accept, Authorization, Last-Event-ID, Mcp-Session-Id, Mcp-Protocol-Version, Mcp-Method, Mcp-Name',
-	'Access-Control-Expose-Headers': 'Mcp-Session-Id, Mcp-Protocol-Version',
+	'Access-Control-Expose-Headers': `Mcp-Session-Id, Mcp-Protocol-Version, ${REQUEST_ID_HEADER}`,
 	'Access-Control-Max-Age': '86400'
 };
 
@@ -155,8 +148,12 @@ function staticRoute(request: Request, url: URL): Response | undefined {
 	return text('Method not allowed\n', 'text/plain', 405, { Allow: 'GET, HEAD' });
 }
 
-async function route(request: Request, env: unknown, ctx: ExecutionContext): Promise<Response> {
-	const url = new URL(request.url);
+async function route(
+	request: Request,
+	url: URL,
+	env: Env,
+	ctx: ExecutionContext
+): Promise<Response> {
 	if (url.pathname === DOCS_ROUTE || url.pathname === MANAGEMENT_ROUTE) {
 		const origin = acceptedOrigin(request, url);
 		if (origin === false) return text('Forbidden: Origin not allowed\n', 'text/plain', 403);
@@ -167,7 +164,18 @@ async function route(request: Request, env: unknown, ctx: ExecutionContext): Pro
 			const api = apiOrigin(env);
 			// A deployment naming an unknown API origin serves no workspace tools.
 			if (!api) return mcpResponse(text('Service unavailable\n', 'text/plain', 503), origin);
-			mcp = managementHandler(api);
+			const token = bearerToken(request);
+			mcp = anonymousMcp;
+			if (token) {
+				const version = versionId(env);
+				if (!env.PRIVATE_API || !version)
+					return mcpResponse(text('Service unavailable\n', 'text/plain', 503), origin);
+				const transport = privateApi(env.PRIVATE_API, version, api);
+				mcp = createMcpHandler(() => createServer(token, api, transport), {
+					...mcpOptions,
+					route: MANAGEMENT_ROUTE
+				});
+			}
 		}
 		return mcpResponse(await mcp(request, env, ctx), origin);
 	}
@@ -205,10 +213,16 @@ export function withNoindex(response: Response, version?: string): Response {
 /** The Worker's fetch handler; src/index.ts exports it as the default. */
 export const handler = {
 	async fetch(request, env, ctx): Promise<Response> {
-		try {
-			return withNoindex(await route(request, env, ctx), versionId(env));
-		} catch {
-			return withNoindex(text('Internal error\n', 'text/plain', 500), versionId(env));
-		}
+		const url = new URL(request.url);
+		const { pathname } = url;
+		const label = pathname === DOCS_ROUTE || pathname === MANAGEMENT_ROUTE ? pathname : 'public';
+		const response = await withRequestTelemetry(request, ctx, label, async () => {
+			try {
+				return await route(request, url, env, ctx);
+			} catch {
+				return text('Internal error\n', 'text/plain', 500);
+			}
+		});
+		return withNoindex(response, versionId(env));
 	}
-} satisfies ExportedHandler;
+} satisfies ExportedHandler<Env>;

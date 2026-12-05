@@ -149,7 +149,11 @@ const failure = (text: string): CallToolResult => ({
 });
 
 /** A fresh server for each HTTP request or local stdio connection. */
-export function createServer(token?: string, apiOrigin?: string): McpServer {
+export function createServer(
+	token?: string,
+	apiOrigin?: string,
+	transport?: typeof fetch
+): McpServer {
 	const server = new McpServer(
 		{ name: SERVER_NAME, title: 'Kofra documentation', version: SERVER_VERSION },
 		{
@@ -232,7 +236,7 @@ export function createServer(token?: string, apiOrigin?: string): McpServer {
 		}
 	);
 
-	if (token) registerManagementTools(server, token, apiOrigin);
+	if (token) registerManagementTools(server, token, apiOrigin, transport);
 
 	publicResources ??= preparePublicResources();
 	for (const register of publicResources) register(server);

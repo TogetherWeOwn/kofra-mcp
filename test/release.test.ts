@@ -141,7 +141,14 @@ describe('release settings', () => {
 			workers_dev: false,
 			preview_urls: false,
 			vars: { KOFRA_API_ORIGIN: 'https://api-staging.kofra.app' },
+			worker_loaders: [{ binding: 'PRIVATE_API' }],
 			version_metadata: { binding: 'CF_VERSION_METADATA' },
+			observability: {
+				enabled: true,
+				redact_query_string: true,
+				logs: { enabled: true, invocation_logs: false, persist: true },
+				traces: { enabled: true, persist: true }
+			},
 			compatibility_date: source.compatibility_date,
 			compatibility_flags: source.compatibility_flags
 		});

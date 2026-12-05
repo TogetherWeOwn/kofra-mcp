@@ -23,6 +23,7 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 		expires_at: null
 	};
 	const fetched = [];
+	const writes = [];
 	const { compatibility_date, compatibility_flags } = unstable_readConfig({});
 	const dist = new URL('../dist/', import.meta.url);
 	const script = await readFile(new URL('index.js', dist), 'utf8');
@@ -35,6 +36,11 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 					name: 'kofra-mcp-test',
 					compatibilityDate: compatibility_date,
 					compatibilityFlags: compatibility_flags,
+					env: {
+						CF_VERSION_METADATA: { type: 'version-metadata' },
+						PRIVATE_API: { type: 'worker-loader' }
+					},
+					exports: { RequestLog: { type: 'worker' } },
 					manifest: {
 						mainModule: 'index.js',
 						modules: {
@@ -49,7 +55,7 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 				dev: {
 					outboundService: {
 						type: 'fetcher',
-						handler: (request) => {
+						handler: async (request) => {
 							fetched.push([request.url, request.headers.get('Authorization')]);
 							if (request.url === 'https://api.kofra.app/v1/tokens/verify') {
 								return Response.json(identity);
@@ -58,6 +64,10 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 								return Response.json(bucket);
 							}
 							if (request.url === 'https://api.kofra.app/v1/buckets') {
+								if (request.method === 'POST') {
+									writes.push([request.headers.get('Idempotency-Key'), await request.json()]);
+									return Response.json(bucket, { status: 201 });
+								}
 								return Response.json({ data: [bucket], next_cursor: null });
 							}
 							return new Response(null, {
@@ -86,6 +96,13 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 		const list = await client.callTool({ name: 'buckets_list', arguments: {} });
 		assert.equal(list.isError, undefined);
 		assert.deepEqual(JSON.parse(list.content[0].text), { data: [bucket], next_cursor: null });
+		const create = await client.callTool({
+			name: 'bucket_create',
+			arguments: { name: bucket.name, idempotency_key: 'workerd-fixture' }
+		});
+		assert.equal(create.isError, undefined);
+		assert.deepEqual(JSON.parse(create.content[0].text), bucket);
+		assert.deepEqual(writes, [['workerd-fixture', { name: bucket.name }]]);
 		const redirect = await client.callTool({
 			name: 'bucket_get',
 			arguments: { bucket: 'backups' }
@@ -94,6 +111,7 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 		assert.deepEqual(fetched, [
 			['https://api.kofra.app/v1/tokens/verify', authorization],
 			[`https://api.kofra.app/v1/buckets/${bucket.name}`, authorization],
+			['https://api.kofra.app/v1/buckets', authorization],
 			['https://api.kofra.app/v1/buckets', authorization],
 			['https://api.kofra.app/v1/buckets/backups', authorization]
 		]);
