@@ -22,12 +22,13 @@ on:
 permissions:
   contents: read
 
-# Drafts already run CI. Marking a PR ready leaves those checks in place.
-# Include the run ID so repeated events on the same head cannot displace
-# one another, even while pending.
+# A new push to a PR cancels that PR's older, superseded run (only
+# opened/synchronize/reopened trigger PR runs, so a same-head event cannot
+# cancel one). Main pushes, merge_group and dispatch runs each get their own
+# group and are never cancelled or replaced.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_id }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   WRANGLER_SEND_METRICS: 'false'
