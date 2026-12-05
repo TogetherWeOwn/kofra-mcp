@@ -64,7 +64,9 @@ For local stdio, run `pnpm install` and `pnpm run build:stdio` from this checkou
 client to launch `node` with `/absolute/path/to/kofra-mcp/dist/kofra-mcp.mjs` as its sole argument.
 The process reads `KOFRA_API_TOKEN` from its environment. With the variable unset it serves docs.
 
-The tool list, required scopes and console approval rules are in the [agent guide](content/docs/ai-agents.md).
+To verify your connection with a token scoped to `usage:read`, follow the
+[read-only usage quickstart](content/docs/ai-agents.md#read-only-usage-quickstart). The agent guide also
+lists the workspace tools, required scopes and console approval rules.
 
 ## Content
 
