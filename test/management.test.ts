@@ -141,6 +141,40 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 });
 
 describe('management tool execution', () => {
+	it.each([
+		[429, 'Kofra is limiting requests. Wait before retrying this read once.'],
+		[502, 'Kofra is temporarily unavailable. Wait briefly, then retry this read once.'],
+		[503, 'Kofra is temporarily unavailable. Wait briefly, then retry this read once.'],
+		[504, 'Kofra is temporarily unavailable. Wait briefly, then retry this read once.'],
+		[500, 'Kofra API did not complete this read. If the issue persists, contact Kofra support.']
+	])(
+		'gives read-specific recovery for an unrecognised API error with status %i',
+		async (status, text) => {
+			const requests = upstream(() => problem(status, 'unknown_upstream_error'));
+			const client = await connect('modern', AUTH);
+			try {
+				const read = await client.callTool({ name: 'usage_current', arguments: {} });
+				const write = await client.callTool({
+					name: 'bucket_create',
+					arguments: { name: 'backups' }
+				});
+				expect(write).toMatchObject({
+					isError: true,
+					content: [
+						{
+							type: 'text',
+							text: 'Kofra API did not complete the request. Check the current state before retrying a write.'
+						}
+					]
+				});
+				expect(read).toMatchObject({ isError: true, content: [{ type: 'text', text }] });
+				expect(requests.map((request) => request.method)).toEqual(['GET', 'POST']);
+			} finally {
+				await client.close();
+			}
+		}
+	);
+
 	it('isolates concurrent calls and sends credentials only to the API', async () => {
 		const requests = upstream((request) =>
 			request.headers.get('Authorization') === AUTH
