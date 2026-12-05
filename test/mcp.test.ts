@@ -188,6 +188,8 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 		});
 
 		it('lists every page, the contract and every error code as resources, in a fixed order', async () => {
+			expect(client.getServerCapabilities()?.resources).toEqual({ listChanged: true });
+			expect(await client.listResourceTemplates()).toMatchObject({ resourceTemplates: [] });
 			const { resources } = await client.listResources();
 			const uris = resources.map((r) => r.uri);
 			const expected = [
@@ -199,6 +201,12 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 			expect(uris).toContain('kofra://docs/overview');
 			expect(uris).toContain('kofra://docs/ai-agents');
 			expect(uris).toContain('kofra://errors/bucket_not_found');
+			expect(resources.find((r) => r.uri === 'kofra://errors/bucket_not_found')).toMatchObject({
+				name: 'errors/bucket_not_found',
+				title: 'Bucket not found',
+				description: 'Error catalogue entry for `bucket_not_found` (HTTP 404).',
+				mimeType: 'application/json'
+			});
 		});
 
 		it('reads a docs page, the contract and an error entry', async () => {
@@ -219,8 +227,14 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 			});
 		});
 
-		it('refuses an unknown resource', async () => {
-			await expect(client.readResource({ uri: 'kofra://docs/nope' })).rejects.toThrow();
+		it('distinguishes an invalid URI from an unknown resource', async () => {
+			await expect(client.readResource({ uri: 'not-a-uri' })).rejects.toMatchObject({
+				code: -32602,
+				data: { uri: 'not-a-uri', reason: 'invalid_uri' }
+			});
+			await expect(client.readResource({ uri: 'kofra://docs/nope' })).rejects.toMatchObject({
+				data: { uri: 'kofra://docs/nope' }
+			});
 		});
 	});
 }

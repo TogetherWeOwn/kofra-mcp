@@ -1,4 +1,10 @@
-import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
+import {
+	McpServer,
+	ProtocolError,
+	ProtocolErrorCode,
+	ResourceNotFoundError,
+	type CallToolResult
+} from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { content, errorsByCode, pagesBySlug } from './content';
 import { registerManagementTools } from './management';
@@ -98,14 +104,12 @@ function publicResource(
 	metadata: { title: string; description: string; mimeType: string },
 	text: string
 ) {
-	const config = { ...metadata, cacheHint: PUBLIC_HOUR };
-	const read = async () => ({ contents: [{ uri, mimeType: metadata.mimeType, text }] });
-	return (server: McpServer) => server.registerResource(name, uri, config, read);
+	return { listing: { uri, name, ...metadata }, text };
 }
 
-// Prepare resources on the first MCP call. Static HTTP routes can serve without this work.
+// The catalogue is immutable for the lifetime of the Worker or stdio process.
 function preparePublicResources() {
-	return [
+	const entries = [
 		...content.pages.map((page) =>
 			publicResource(
 				`docs/${page.slug}`,
@@ -139,9 +143,41 @@ function preparePublicResources() {
 				)
 			)
 	];
+	return {
+		listings: entries.map(({ listing }) => listing),
+		byUri: new Map(entries.map((entry) => [entry.listing.uri, entry]))
+	};
 }
 
 let publicResources: ReturnType<typeof preparePublicResources> | undefined;
+
+function registerPublicResourceHandlers(server: McpServer['server']) {
+	server.registerCapabilities({ resources: { listChanged: true } });
+	server.setRequestHandler('resources/list', () => {
+		publicResources ??= preparePublicResources();
+		return { resources: publicResources.listings };
+	});
+	server.setRequestHandler('resources/templates/list', () => ({ resourceTemplates: [] }));
+	server.setRequestHandler('resources/read', ({ params }) => {
+		const uri = URL.parse(params.uri);
+		if (!uri) {
+			throw new ProtocolError(
+				ProtocolErrorCode.InvalidParams,
+				`Resource URI ${params.uri} is invalid`,
+				{
+					uri: params.uri,
+					reason: 'invalid_uri'
+				}
+			);
+		}
+		publicResources ??= preparePublicResources();
+		const entry = publicResources.byUri.get(uri.href);
+		if (!entry) throw new ResourceNotFoundError(params.uri);
+		return {
+			contents: [{ uri: entry.listing.uri, mimeType: entry.listing.mimeType, text: entry.text }]
+		};
+	});
+}
 
 const failure = (text: string): CallToolResult => ({
 	content: [{ type: 'text', text }],
@@ -241,8 +277,7 @@ export function createServer(workspace?: {
 	if (workspace)
 		registerManagementTools(server, workspace.token, workspace.origin, workspace.transport);
 
-	publicResources ??= preparePublicResources();
-	for (const register of publicResources) register(server);
+	registerPublicResourceHandlers(server.server);
 
 	return server;
 }
