@@ -42,7 +42,8 @@ supplied by your secret manager. Keep the token out of prompts and shared config
 If `kofra` failed to start, is missing or shows only documentation tools, run `codex mcp get kofra`
 to verify the `/mcp` URL and `KOFRA_API_TOKEN` setting. Then launch a new Codex session with the token
 in its environment. If `bucket_get` returns `insufficient_scope` or `bucket_not_allowed`, check the
-token's `buckets:read` scope and its bucket list in the console.
+token's `buckets:read` scope and its bucket list in the console. For other errors, see
+[Troubleshoot your first Kofra MCP call](https://mcp.kofra.app/docs/first-call.md).
 
 To put a file in your bucket and verify it with an S3 client, follow
 [Upload your first object](https://mcp.kofra.app/docs/first-object.md).

@@ -54,8 +54,17 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 					const result = await client.listTools();
 					expect(result.tools.map((tool) => tool.name)).toEqual(['docs_search', 'docs_read']);
 					expect(client.getInstructions()).toContain('call docs_read with slug ai-agents');
+					expect(client.getInstructions()).toContain('call docs_read with slug first-call');
 					expect(client.getInstructions()).not.toContain('use whoami');
 				}
+				const recovery = await clients[0].callTool({
+					name: 'docs_read',
+					arguments: { slug: 'first-call' }
+				});
+				expect(recovery.structuredContent).toMatchObject({
+					text: expect.stringContaining('## Verify the first bucket read'),
+					truncated: false
+				});
 				expect(clients[1].getInstructions()).toContain('use whoami to verify the workspace');
 				expect(clients[1].getInstructions()).toContain('usage:read scope, then call usage_get');
 				const guide = await clients[0].callTool({

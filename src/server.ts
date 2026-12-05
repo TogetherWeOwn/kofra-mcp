@@ -34,7 +34,8 @@ const TEXT_NO_RESULTS = 'No documentation page matches this query.';
 const DOCS_INSTRUCTIONS =
 	'Kofra documentation: API conventions, a reference page per API operation and the error catalogue. ' +
 	'Use docs_search to find pages, then docs_read with a slug to read one. ' +
-	'For workspace setup and a read-only usage quickstart, call docs_read with slug ai-agents.';
+	'For workspace setup and a read-only usage quickstart, call docs_read with slug ai-agents. ' +
+	'If you expected workspace tools or your first workspace call failed, call docs_read with slug first-call.';
 const MANAGEMENT_INSTRUCTIONS =
 	'Management tools use your Kofra API token and its scopes. ' +
 	'For a read-only usage check, use whoami to verify the workspace and the usage:read scope, ' +
@@ -49,7 +50,8 @@ const SEARCH_DESCRIPTION =
 	'Read a full page with docs_read. Read-only; uses no account data.';
 const READ_DESCRIPTION =
 	'Read one Kofra documentation page as Markdown, by the slug that docs_search returns, ' +
-	'for example "errors/bucket_not_found" or "api/buckets.create". Read-only; uses no account data.';
+	'for example "errors/bucket_not_found" or "api/buckets.create". ' +
+	'Use slug "first-call" to troubleshoot your workspace connection. Read-only; uses no account data.';
 
 const searchInput = z.object({
 	query: z.string().min(1).max(500).describe('Words to look for, for example "create bucket".'),
