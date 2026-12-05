@@ -146,7 +146,7 @@ for (const era of ['modern', 'legacy']) {
 			}
 		});
 
-		it('searches, then reads the top result', async () => {
+		it('searches, then reads the top result by its documentation URI', async () => {
 			const search = await client.callTool({
 				name: 'docs_search',
 				arguments: { query: 'create bucket', limit: 3 }
@@ -158,7 +158,7 @@ for (const era of ['modern', 'legacy']) {
 
 			const read = await client.callTool({
 				name: 'docs_read',
-				arguments: { slug: results[0].slug }
+				arguments: { slug: results[0].uri }
 			});
 			assert.notEqual(read.isError, true);
 			assert.equal(read.structuredContent.slug, results[0].slug);

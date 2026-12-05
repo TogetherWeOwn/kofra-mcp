@@ -178,8 +178,30 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 			expect(text).toContain('## Error codes');
 		});
 
+		it.each([
+			['connect codex to kofra', 'codex-quickstart'],
+			['create a bucket', 'api/buckets.create'],
+			['bucket not found', 'errors/bucket_not_found']
+		])('docs_read accepts the URI returned by docs_search for %s', async (query, slug) => {
+			const search = await tool('docs_search', { query, limit: 1 });
+			const [hit] = search.structuredContent?.results as { slug: string; uri: string }[];
+			expect(hit?.slug).toBe(slug);
+			const fromUri = await tool('docs_read', { slug: hit?.uri });
+			expect(fromUri.isError ?? false).toBe(false);
+			const fromSlug = await tool('docs_read', { slug });
+			expect(fromUri).toEqual(fromSlug);
+		});
+
 		it('docs_read of an unknown slug is a tool error with a fixed text', async () => {
-			for (const slug of ['errors/no_such_code', '../secret', 'x'.repeat(200)]) {
+			for (const slug of [
+				'errors/no_such_code',
+				'../secret',
+				'x'.repeat(200),
+				'kofra://docs/no-such-page',
+				'kofra://openapi',
+				'kofra://errors/bucket_not_found',
+				'https://mcp.kofra.app/docs/first-call.md'
+			]) {
 				const r = await tool('docs_read', { slug });
 				expect(r.isError).toBe(true);
 				expect(r.content).toEqual([{ type: 'text', text: TEXT_UNKNOWN_SLUG }]);

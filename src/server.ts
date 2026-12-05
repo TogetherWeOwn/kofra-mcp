@@ -13,6 +13,7 @@ export const MAX_PAGE_BYTES = 1024 * 1024;
 /** Most search results returned in one call. */
 export const MAX_RESULTS = 20;
 const DEFAULT_RESULTS = 5;
+const DOC_URI_PREFIX = 'kofra://docs/';
 
 /** Public documentation: shared caches may keep it for an hour. */
 const PUBLIC_HOUR = { ttlMs: 60 * 60 * 1000, cacheScope: 'public' } as const;
@@ -27,7 +28,7 @@ const READ_ONLY = {
 
 // Fixed texts. No request value is ever spliced into them.
 export const TEXT_UNKNOWN_SLUG =
-	'No documentation page has this slug. Use docs_search to find the slug of a page.';
+	'No documentation page matches this reference. Pass a slug or documentation URI returned by docs_search.';
 export const TEXT_FAILED = 'The documentation server could not complete this request.';
 const TEXT_NO_RESULTS = 'No documentation page matches this query.';
 
@@ -49,8 +50,7 @@ const SEARCH_DESCRIPTION =
 	'Returns pages ranked by relevance, each with its slug, title and a short snippet. ' +
 	'Read a full page with docs_read. Read-only; uses no account data.';
 const READ_DESCRIPTION =
-	'Read one Kofra documentation page as Markdown, by the slug that docs_search returns, ' +
-	'for example "errors/bucket_not_found" or "api/buckets.create". ' +
+	'Read one Kofra documentation page as Markdown using its slug or documentation URI from docs_search. ' +
 	'Use slug "first-call" to troubleshoot your workspace connection. Read-only; uses no account data.';
 
 const searchInput = z.object({
@@ -78,7 +78,13 @@ const searchOutput = z.object({
 });
 
 const readInput = z.object({
-	slug: z.string().min(1).max(200).describe('Page slug from docs_search, without ".md".')
+	slug: z
+		.string()
+		.min(1)
+		.max(200)
+		.describe(
+			'Page slug or documentation URI from docs_search, for example "kofra://docs/first-call".'
+		)
 });
 
 const readOutput = z.object({
@@ -90,7 +96,7 @@ const readOutput = z.object({
 	truncated: z.boolean().describe('True when the page was cut at 1 MiB.')
 });
 
-export const docUri = (slug: string) => `kofra://docs/${slug}`;
+export const docUri = (slug: string) => `${DOC_URI_PREFIX}${slug}`;
 
 function publicResource(
 	name: string,
@@ -218,7 +224,10 @@ export function createServer(workspace?: {
 		},
 		async ({ slug }) => {
 			try {
-				const page = pagesBySlug.get(slug.replace(/\.md$/, ''));
+				const pageSlug = slug.startsWith(DOC_URI_PREFIX)
+					? slug.slice(DOC_URI_PREFIX.length)
+					: slug.replace(/\.md$/, '');
+				const page = pagesBySlug.get(pageSlug);
 				if (!page) return failure(TEXT_UNKNOWN_SLUG);
 				const { text, truncated } = capUtf8(page.text, MAX_PAGE_BYTES);
 				return {
