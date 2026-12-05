@@ -63,6 +63,7 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 				['create a bucket', 'api/buckets.create'],
 				['revoke access key', 'api/keys.revoke'],
 				['connect claude mcp', 'ai-agents'],
+				['workspace usage missing days storage peak', 'daily-usage'],
 				['idempotency key reused', 'errors/idempotency_key_reused']
 			];
 			for (const [query, slug] of cases) {
