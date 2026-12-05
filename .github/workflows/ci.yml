@@ -53,8 +53,8 @@ jobs:
       - name: Ensure runner tools
         run: |
           missing=()
-          for p in curl; do command -v "$p" > /dev/null || missing+=("$p"); done
-          if (( ${#missing[@]} )); then sudo apt-get update -qq && sudo apt-get install -y -qq "${missing[@]}"; fi
+          for p in curl git; do command -v "$p" > /dev/null || missing+=("$p"); done
+          if (( ${#missing[@]} )); then sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq "${missing[@]}"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -107,8 +107,8 @@ jobs:
       - name: Ensure runner tools
         run: |
           missing=()
-          for p in curl; do command -v "$p" > /dev/null || missing+=("$p"); done
-          if (( ${#missing[@]} )); then sudo apt-get update -qq && sudo apt-get install -y -qq "${missing[@]}"; fi
+          for p in curl git; do command -v "$p" > /dev/null || missing+=("$p"); done
+          if (( ${#missing[@]} )); then sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq "${missing[@]}"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -132,6 +132,12 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
+      # Boat runners are clean Ubuntu images: install what GitHub's image preinstalls.
+      - name: Ensure runner tools
+        run: |
+          missing=()
+          for p in git; do command -v "$p" > /dev/null || missing+=("$p"); done
+          if (( ${#missing[@]} )); then sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq "${missing[@]}"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -148,6 +154,12 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
+      # Boat runners are clean Ubuntu images: install what GitHub's image preinstalls.
+      - name: Ensure runner tools
+        run: |
+          missing=()
+          for p in git; do command -v "$p" > /dev/null || missing+=("$p"); done
+          if (( ${#missing[@]} )); then sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq "${missing[@]}"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -168,8 +180,8 @@ jobs:
       - name: Ensure runner tools
         run: |
           missing=()
-          for p in python3; do command -v "$p" > /dev/null || missing+=("$p"); done
-          if (( ${#missing[@]} )); then sudo apt-get update -qq && sudo apt-get install -y -qq "${missing[@]}"; fi
+          for p in python3 git; do command -v "$p" > /dev/null || missing+=("$p"); done
+          if (( ${#missing[@]} )); then sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq "${missing[@]}"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -187,6 +199,12 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
+      # Boat runners are clean Ubuntu images: install what GitHub's image preinstalls.
+      - name: Ensure runner tools
+        run: |
+          missing=()
+          for p in git; do command -v "$p" > /dev/null || missing+=("$p"); done
+          if (( ${#missing[@]} )); then sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq "${missing[@]}"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -211,6 +229,12 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
+      # Boat runners are clean Ubuntu images: install what GitHub's image preinstalls.
+      - name: Ensure runner tools
+        run: |
+          missing=()
+          for p in git; do command -v "$p" > /dev/null || missing+=("$p"); done
+          if (( ${#missing[@]} )); then sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq "${missing[@]}"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -230,6 +254,12 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
+      # Boat runners are clean Ubuntu images: install what GitHub's image preinstalls.
+      - name: Ensure runner tools
+        run: |
+          missing=()
+          for p in git; do command -v "$p" > /dev/null || missing+=("$p"); done
+          if (( ${#missing[@]} )); then sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq "${missing[@]}"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -259,7 +289,7 @@ jobs:
         run: |
           missing=()
           for p in jq; do command -v "$p" > /dev/null || missing+=("$p"); done
-          if (( ${#missing[@]} )); then sudo apt-get update -qq && sudo apt-get install -y -qq "${missing[@]}"; fi
+          if (( ${#missing[@]} )); then sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq "${missing[@]}"; fi
       - run: |
           # Fail closed: every job must succeed, except the PR-only security
           # caller, which must succeed on pull_request and be skipped on any
