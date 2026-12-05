@@ -3,6 +3,8 @@
 Connect an AI client to Kofra MCP to search these docs, read the API reference, or manage your
 workspace with a scoped API token. Documentation is available without a token.
 
+Using Codex CLI? [Connect to Kofra and read a bucket](https://mcp.kofra.app/docs/codex-quickstart.md).
+
 ```sh
 claude mcp add --transport http kofra-docs https://mcp.kofra.app/docs
 ```
