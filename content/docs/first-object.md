@@ -2,6 +2,8 @@
 
 Use Kofra MCP to check your workspace and bucket, then upload and read back a small test file with the AWS CLI.
 
+If you still need to activate paid storage, [compare plans and check workspace capacity](https://mcp.kofra.app/docs/storage-plans.md) first.
+
 After the upload, [interpret your daily workspace usage](https://mcp.kofra.app/docs/daily-usage.md)
 to see how Kofra reports transfers and stored bytes.
 

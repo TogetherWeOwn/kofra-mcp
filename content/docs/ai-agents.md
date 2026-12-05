@@ -89,6 +89,8 @@ address the token permits. [Local stdio setup](https://github.com/TogetherWeOwn/
 If workspace tools are missing or a call fails,
 [troubleshoot your first Kofra MCP call](https://mcp.kofra.app/docs/first-call.md).
 
+Before your first upload, [compare paid plans and check workspace capacity](https://mcp.kofra.app/docs/storage-plans.md).
+
 ### Workspace tools
 
 | Tool | Required scope | Action |
