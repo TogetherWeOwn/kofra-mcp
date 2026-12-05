@@ -37,7 +37,10 @@ const READ_ONLY = {
 export const TEXT_UNKNOWN_SLUG =
 	'No documentation page matches this reference. Pass a slug or documentation URI returned by docs_search.';
 export const TEXT_FAILED = 'The documentation server could not complete this request.';
-const TEXT_NO_RESULTS = 'No documentation page matches this query.';
+export const TEXT_NO_RESULTS =
+	'No documentation page matches this query. Try fewer or different words. ' +
+	'For pricing, plans, payment and billing, call docs_read with slug storage-plans. ' +
+	'For setup, call docs_read with slug ai-agents.';
 
 const DOCS_INSTRUCTIONS =
 	'Kofra documentation: API conventions, a reference page per API operation and the error catalogue. ' +
