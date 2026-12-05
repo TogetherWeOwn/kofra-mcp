@@ -211,7 +211,7 @@ const fail = (text: string): CallToolResult => ({
 });
 const notConfirmed = () => fail('Set confirm to true only after the user approves this action.');
 
-function safeError(error: unknown): CallToolResult {
+function safeError(error: unknown, operation: 'read' | 'write'): CallToolResult {
 	if (error instanceof KofraError) {
 		// Only use static catalogue data. Upstream bodies, headers, exceptions
 		// and request arguments can contain account data or credentials.
@@ -221,7 +221,17 @@ function safeError(error: unknown): CallToolResult {
 			return fail('Kofra rejected this API token. Check that it is active.');
 		if (error.status === 403)
 			return fail('Kofra refused this action. Check the token scope and workspace permissions.');
+		if (operation === 'read') {
+			if (error.status === 429)
+				return fail('Kofra is limiting requests. Wait before retrying this read once.');
+			if (error.status === 502 || error.status === 503 || error.status === 504)
+				return fail('Kofra is temporarily unavailable. Wait briefly, then retry this read once.');
+		}
 	}
+	if (operation === 'read')
+		return fail(
+			'Kofra API did not complete this read. If the issue persists, contact Kofra support.'
+		);
 	return fail(
 		'Kofra API did not complete the request. Check the current state before retrying a write.'
 	);
@@ -245,6 +255,7 @@ export function registerManagementTools(
 	const verifyToken = (options: CallOptions) => api.tokens.verify({}, options);
 
 	async function run(
+		operation: 'read' | 'write',
 		signal: AbortSignal,
 		call: (options: CallOptions) => Promise<unknown>,
 		output: z.ZodType,
@@ -253,10 +264,10 @@ export function registerManagementTools(
 		try {
 			const result = output.parse(await call(callOptions(signal, idempotencyKey)));
 			const text = JSON.stringify(result);
-			if (text.includes(token)) return safeError(undefined);
+			if (text.includes(token)) return safeError(undefined, operation);
 			return { content: [{ type: 'text', text }] };
 		} catch (error) {
-			return safeError(error);
+			return safeError(error, operation);
 		}
 	}
 
@@ -267,7 +278,7 @@ export function registerManagementTools(
 				return fail('insufficient_scope: This action requires keys:write.');
 			return fail(action);
 		} catch (error) {
-			return safeError(error);
+			return safeError(error, 'read');
 		}
 	}
 
@@ -279,7 +290,7 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(args, { mcpReq }) =>
-			run(mcpReq.signal, (options) => api.buckets.list(args, options), bucketPage)
+			run('read', mcpReq.signal, (options) => api.buckets.list(args, options), bucketPage)
 	);
 
 	server.registerTool(
@@ -289,7 +300,8 @@ export function registerManagementTools(
 			inputSchema: getBucketInput,
 			annotations: READ
 		},
-		(args, { mcpReq }) => run(mcpReq.signal, (options) => api.buckets.get(args, options), bucket)
+		(args, { mcpReq }) =>
+			run('read', mcpReq.signal, (options) => api.buckets.get(args, options), bucket)
 	);
 
 	server.registerTool(
@@ -301,6 +313,7 @@ export function registerManagementTools(
 		},
 		({ name, idempotency_key }, { mcpReq }) =>
 			run(
+				'write',
 				mcpReq.signal,
 				(options) => api.buckets.create({ body: { name } }, options),
 				bucket,
@@ -319,6 +332,7 @@ export function registerManagementTools(
 		({ bucket, confirm, idempotency_key }, { mcpReq }) => {
 			if (!confirm) return notConfirmed();
 			return run(
+				'write',
 				mcpReq.signal,
 				async (options) => {
 					const result = await api.buckets.delete({ bucket }, options);
@@ -339,7 +353,8 @@ export function registerManagementTools(
 			inputSchema: paging,
 			annotations: READ
 		},
-		(args, { mcpReq }) => run(mcpReq.signal, (options) => api.keys.list(args, options), keyPage)
+		(args, { mcpReq }) =>
+			run('read', mcpReq.signal, (options) => api.keys.list(args, options), keyPage)
 	);
 
 	server.registerTool(
@@ -383,6 +398,7 @@ export function registerManagementTools(
 		({ key_id, confirm, idempotency_key }, { mcpReq }) => {
 			if (!confirm) return notConfirmed();
 			return run(
+				'write',
 				mcpReq.signal,
 				async (options) => {
 					const result = await api.keys.revoke({ key_id }, options);
@@ -403,7 +419,8 @@ export function registerManagementTools(
 			inputSchema: emptyInput,
 			annotations: READ
 		},
-		(_args, { mcpReq }) => run(mcpReq.signal, (options) => api.usage.get({}, options), currentUsage)
+		(_args, { mcpReq }) =>
+			run('read', mcpReq.signal, (options) => api.usage.get({}, options), currentUsage)
 	);
 
 	server.registerTool(
@@ -417,6 +434,7 @@ export function registerManagementTools(
 		({ start_date, end_date, limit, cursor }, { mcpReq }) => {
 			if (end_date < start_date) return fail('end_date must be on or after start_date.');
 			return run(
+				'read',
 				mcpReq.signal,
 				async (options) => {
 					const response = usagePage.parse(
@@ -442,6 +460,6 @@ export function registerManagementTools(
 			inputSchema: emptyInput,
 			annotations: READ
 		},
-		(_args, { mcpReq }) => run(mcpReq.signal, verifyToken, tokenInfo)
+		(_args, { mcpReq }) => run('read', mcpReq.signal, verifyToken, tokenInfo)
 	);
 }
