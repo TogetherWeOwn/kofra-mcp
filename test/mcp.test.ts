@@ -74,6 +74,17 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 			}
 		});
 
+		it('finds and reads the Codex setup guide without a token', async () => {
+			const search = await tool('docs_search', { query: 'connect codex to kofra', limit: 1 });
+			expect(search.structuredContent?.results).toMatchObject([{ slug: 'codex-quickstart' }]);
+			const guide = await tool('docs_read', { slug: 'codex-quickstart' });
+			expect(guide.structuredContent).toMatchObject({
+				uri: 'kofra://docs/codex-quickstart',
+				text: expect.stringContaining('--bearer-token-env-var KOFRA_API_TOKEN'),
+				truncated: false
+			});
+		});
+
 		it('docs_search returns slug, title, uri and snippet, honours limit and is deterministic', async () => {
 			const r = await tool('docs_search', { query: 'bucket', limit: 3 });
 			const sc = r.structuredContent as {

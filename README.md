@@ -40,6 +40,8 @@ gets 403, and `Access-Control-Allow-Origin` echoes the accepted origin, never `*
 
 ## Connect a client
 
+For Codex CLI, follow the [Codex bucket quickstart](content/docs/codex-quickstart.md).
+
 Put this remote configuration in Claude Code's `.mcp.json`. Set `KOFRA_API_TOKEN` in the environment
 that launches the client to a scoped API token from the Kofra console.
 
