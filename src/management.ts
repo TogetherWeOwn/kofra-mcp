@@ -214,6 +214,14 @@ const fail = (text: string): CallToolResult => ({
 });
 const notConfirmed = () => fail('Set confirm to true only after the user approves this action.');
 
+/** Codes whose usual cause is an unpaid or lapsed plan, with the static next step. */
+const BILLING_NEXT_STEP: ReadonlyMap<string, string> = new Map([
+	[
+		'account_read_only',
+		'If the reason is a payment, anyone who can manage billing, or a workspace Owner, can settle it in Billing at https://console.kofra.app/billing. For plans and billing steps, call docs_read with slug storage-plans.'
+	]
+]);
+
 // Kofra request IDs: "req_" and 26 lowercase Crockford base32 characters.
 const REQUEST_ID = /^req_[0-9a-hjkmnp-tv-z]{26}$/;
 
@@ -231,7 +239,11 @@ function errorText(error: unknown, operation: 'read' | 'write'): string {
 		// Only use static catalogue data. Upstream bodies, headers, exceptions
 		// and request arguments can contain account data or credentials.
 		const entry = errorsByCode.get(error.code);
-		if (entry) return `${entry.code}: ${entry.title}. ${entry.hint}`;
+		if (entry) {
+			const text = `${entry.code}: ${entry.title}. ${entry.hint}`;
+			const billing = BILLING_NEXT_STEP.get(entry.code);
+			return billing ? `${text} ${billing}` : text;
+		}
 		if (error.status === 401) return 'Kofra rejected this API token. Check that it is active.';
 		if (error.status === 403)
 			return 'Kofra refused this action. Check the token scope and workspace permissions.';
