@@ -14,8 +14,9 @@ Add Kofra MCP to Codex CLI and read the name, stored bytes and object count for 
 codex mcp add kofra --url https://mcp.kofra.app/mcp --bearer-token-env-var KOFRA_API_TOKEN
 ```
 
-4. Run this in Bash to start Codex. When prompted, paste the Kofra API token and press Enter. The
-   token is read without echoing and stays in the subshell that launches Codex.
+4. Run this in Bash to start Codex. If you use another shell, run `bash` first. When prompted, paste
+   the Kofra API token and press Enter. The token is read without echoing and stays in the subshell
+   that launches Codex.
 
 ```bash
 (
@@ -38,10 +39,10 @@ supplied by your secret manager. Keep the token out of prompts and shared config
    count.” Replace `my-bucket` with your bucket's exact name. A response with that name and the two
    counts confirms the connection works. Both counts can be zero for an empty bucket.
 
-If the server is missing or shows only documentation tools, run `codex mcp get kofra` to verify
-the `/mcp` URL and `KOFRA_API_TOKEN` setting. Then launch a new Codex session with the token in its
-environment. If `bucket_get` returns `insufficient_scope` or `bucket_not_allowed`, check
-the token's `buckets:read` scope and its bucket list in the console.
+If `kofra` failed to start, is missing or shows only documentation tools, run `codex mcp get kofra`
+to verify the `/mcp` URL and `KOFRA_API_TOKEN` setting. Then launch a new Codex session with the token
+in its environment. If `bucket_get` returns `insufficient_scope` or `bucket_not_allowed`, check the
+token's `buckets:read` scope and its bucket list in the console.
 
 To put a file in your bucket and verify it with an S3 client, follow
 [Upload your first object](https://mcp.kofra.app/docs/first-object.md).
