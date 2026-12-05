@@ -39,7 +39,7 @@ const DOCS_INSTRUCTIONS =
 const MANAGEMENT_INSTRUCTIONS =
 	'Management tools use your Kofra API token and its scopes. ' +
 	'For a read-only usage check, use whoami to verify the workspace and the usage:read scope, ' +
-	'then call usage_get for an inclusive UTC date range.';
+	'then call usage_current for current limits or usage_get for an inclusive UTC date range.';
 
 // Tool descriptions are static and reviewed; nothing from a request or from
 // page content ever becomes part of one.

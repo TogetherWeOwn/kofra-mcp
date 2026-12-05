@@ -30,4 +30,5 @@ the workspace check.
 2. Preview the provider guide's `rclone copy` with `--dry-run`. Review the planned objects before
    running the actual copy. Run both commands locally with your S3 credentials.
 3. Check that the copied objects match the source using the guide's verification steps. Keep the
-   source available, then follow that guide for the full copy, final verification and cutover.
+   source available. Before the full copy, [check the destination's current upload capacity](https://mcp.kofra.app/docs/ai-agents.md#read-only-usage-quickstart)
+   with a `usage:read` token, then follow your provider guide for the full copy, final verification and cutover.

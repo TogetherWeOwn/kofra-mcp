@@ -30,5 +30,6 @@ For example, suppose a three-day range returns two rows. They show uploads of 4 
 daily storage peaks of 18 and 21 GiB. One row is provisional. Report 10 GiB uploaded and a peak of
 21 GiB across the two reported days. Call out the missing date and which date is provisional.
 
-For a current snapshot of stored bytes, upload limits, and download allowance, call the Kofra API
-directly with [`GET /v1/usage`](https://mcp.kofra.app/docs/api/usage.get.md).
+For a current snapshot of stored bytes, upload capacity and download allowance, call `usage_current`
+with `{}` using the same token. The [`GET /v1/usage` reference](https://mcp.kofra.app/docs/api/usage.get.md)
+describes the response fields.

@@ -44,6 +44,23 @@ function stagingApi(info: Record<string, unknown>) {
 				return Response.json({ status: 401, code: 'unauthenticated' }, { status: 401 });
 			if (target.pathname === '/v1/tokens/verify') return Response.json(info);
 			if (target.pathname === '/v1/buckets') return Response.json({ data: [], next_cursor: null });
+			if (target.pathname === '/v1/usage') {
+				return Response.json({
+					as_of: FUTURE,
+					stored_bytes: 0,
+					object_count: 0,
+					storage_limit_bytes: null,
+					over_limit: null,
+					upload_24h: {
+						limit_bytes: null,
+						used_bytes: 0,
+						remaining_bytes: null,
+						resets_at: FUTURE
+					},
+					downloads: { period_start: FUTURE, allowance_bytes: null, used_bytes: 0, over_bytes: 0 },
+					open_uploads: { count: 0, limit: 1000 }
+				});
+			}
 			if (target.pathname === '/v1/usage/days')
 				return Response.json({ data: [], next_cursor: null });
 			return Response.json({ status: 403, code: 'insufficient_scope' }, { status: 403 });
@@ -146,6 +163,7 @@ describe('release smoke', () => {
 		const seen = stagingApi(info);
 		await checkCanary(fixture, bindingFetch);
 		expect(seen).toContain('https://api-staging.kofra.app/v1/buckets');
+		expect(seen).toContain('https://api-staging.kofra.app/v1/usage');
 		expect(seen).toContain('https://api-staging.kofra.app/v1/usage/days');
 		expect(seen.every((url) => url.startsWith('https://api-staging.kofra.app/'))).toBe(true);
 		expect(seen).toContain('https://api-staging.kofra.app/v1/tokens/verify');

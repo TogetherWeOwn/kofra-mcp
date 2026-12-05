@@ -112,6 +112,29 @@ const key = z.object({
 	created_at: timestamp,
 	last_used_at: timestamp.nullable()
 });
+const currentUsage = z.object({
+	as_of: timestamp,
+	stored_bytes: count,
+	object_count: count,
+	storage_limit_bytes: count.nullable(),
+	storage_remaining_bytes: count.optional(),
+	over_limit: z.object({ since: timestamp, deadline_at: timestamp.nullable() }).nullable(),
+	upload_24h: z.object({
+		measured: z.boolean().optional(),
+		limit_bytes: count.nullable(),
+		used_bytes: count,
+		remaining_bytes: count.nullable(),
+		resets_at: timestamp
+	}),
+	downloads: z.object({
+		measured: z.boolean().optional(),
+		period_start: timestamp,
+		allowance_bytes: count.nullable(),
+		used_bytes: count,
+		over_bytes: count
+	}),
+	open_uploads: z.object({ measured: z.boolean().optional(), count, limit: count })
+});
 const usageDay = z.object({
 	day: date,
 	status: z.enum(['provisional', 'final', 'under_review']),
@@ -359,6 +382,17 @@ export function registerManagementTools(
 				idempotency_key
 			);
 		}
+	);
+
+	server.registerTool(
+		'usage_current',
+		{
+			description:
+				'Read current workspace storage, upload capacity and reset time, and download allowance. Requires usage:read.',
+			inputSchema: z.strictObject({}),
+			annotations: READ
+		},
+		(_args, { mcpReq }) => run(mcpReq.signal, (options) => api.usage.get({}, options), currentUsage)
 	);
 
 	server.registerTool(
