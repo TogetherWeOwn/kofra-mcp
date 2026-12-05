@@ -112,6 +112,24 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 			expect((max.structuredContent?.results as unknown[]).length).toBe(MAX_RESULTS);
 		});
 
+		it('finds and reads the migration handoff from the first-upload guide', async () => {
+			const slug = 'migrate-to-kofra';
+			const search = await tool('docs_search', {
+				query: 'migrate existing data to Kofra',
+				limit: 1
+			});
+			expect(search.structuredContent?.results).toMatchObject([{ slug }]);
+
+			const firstUpload = await tool('docs_read', { slug: 'first-object' });
+			expect(firstUpload.structuredContent?.text).toContain(
+				'https://mcp.kofra.app/docs/migrate-to-kofra.md'
+			);
+
+			const guide = await tool('docs_read', { slug });
+			expect(guide.structuredContent).toMatchObject({ slug, truncated: false });
+			expect(guide.structuredContent?.text).toContain('https://kofra.app/docs/migrate');
+		});
+
 		it('docs_search refuses a limit above the cap and answers no match with an empty list', async () => {
 			const tooMany = await tool('docs_search', { query: 'bucket', limit: MAX_RESULTS + 1 });
 			expect(tooMany.isError).toBe(true);
