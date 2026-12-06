@@ -14,6 +14,8 @@ A pushed `vX.Y.Z` tag also starts a stable release, but its production deploy st
 
 Set the repository variable `PAUSE_NIGHTLY=true` to stop scheduled nightlies. Manual runs still work.
 
+Agents may start a release themselves (a manual `nightly`, `stable` or `preview` run of `release.yml`) whenever they are working toward a specific release; it needs no separate approval. The scheduled nightly stays daily at 09:17 UTC.
+
 ## How a version is decided
 
 The version comes from the tag: the newest stable tag plus one patch, or `0.0.1` for the first. Nothing is committed for a release and no manifest carries the version, so there is no finalize job: the tag is the version. The deploy stamps it on the Worker, which reports it in the `Kofra-MCP-Version` header.

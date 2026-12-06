@@ -22,7 +22,7 @@ One stateless Worker with no database. Keep it that way unless a real need says 
 
 We can't fix what we don't measure. Logs and traces are retained, and an error passes on the Kofra API's request ID when there is one, so the team can look it up.
 
-## A note from TODO(owner): owner first name
+## A note from Ricky
 
 I like ambitious ideas, simple systems, and software that feels obvious. Do not preserve complexity just because it already exists. Do not introduce machinery because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
 
