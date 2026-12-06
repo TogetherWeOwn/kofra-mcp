@@ -16,7 +16,7 @@
     "gen": "node tools/generate.mjs",
     "build": "node tools/generate.mjs --check && wrangler deploy --dry-run --outdir dist",
     "build:stdio": "esbuild src/stdio.ts --bundle --packages=external --platform=node --format=esm --external:../generated/content.json --outfile=dist/kofra-mcp.mjs",
-    "f7": "git ls-files -z -- . ':!:pnpm-lock.yaml' ':!:.claude/**' ':!:.agents/**' ':!:.devcontainer/**' ':!:.github/actions/**' ':!:.macroscope/**' | xargs -0 node tools/f7/check.mjs",
+    "f7": "git ls-files -z -- . ':!:pnpm-lock.yaml' ':!:.claude/**' ':!:.agents/**' ':!:.devcontainer/**' ':!:.github/actions/**' ':!:.macroscope/**' ':!:.github/*.td' | xargs -0 node tools/f7/check.mjs",
     "f7:build": "node tools/f7/check.mjs dist content discovery generated",
     "test": "vitest --run && vp run --filter ./oxlint-plugin-kofra test",
     "test:cached": "node scripts/test-cached.ts",
