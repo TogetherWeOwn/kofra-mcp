@@ -8,8 +8,7 @@ In short, for this repository:
 1. Work on a branch and open a pull request against `main`. Direct pushes and force pushes to `main` are
    blocked; pull requests are squash-merged.
 2. The PR title is a Conventional Commits header, for example `feat(docs-mcp): add a resource`.
-3. These checks must pass: `ci-ok` (workflow lint, dependency scan, lint, typecheck, unit tests, build, MCP smoke test, F7 deny-list), `gitleaks`,
-   CodeQL and `pr-standards`. Every review thread must be resolved.
+3. CI (`ci-ok`) runs workflow lint, dependency scan, lint, typecheck, unit tests, build, the MCP smoke test and the F7 deny-list.
 4. Run `pnpm run lint`, `pnpm run check`, `pnpm run test:unit`, `pnpm run test:e2e` and `pnpm run f7` locally before you
    push.
 5. Never commit secrets, `.env` or `.dev.vars` files, or production configuration values.
