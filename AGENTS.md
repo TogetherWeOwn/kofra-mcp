@@ -4,7 +4,23 @@ Kofra MCP serves Kofra's public documentation over MCP and uses a scoped Kofra A
 
 ## What makes Kofra MCP special?
 
-- TODO(owner): the project's ranked priorities, for example reliability first.
+Agents use Kofra MCP to learn Kofra and manage a workspace for their users. Here's what we can never compromise on, in order.
+
+### 1. A token never goes anywhere else
+
+The caller's bearer goes only to the Kofra API, and no account data is stored or logged here.
+
+### 2. Answers match the product
+
+The docs it serves are the docs in kofra-api, copied and checked, never rewritten by hand. A tool that changes a workspace does exactly what the API does.
+
+### 3. Small and cheap
+
+One stateless Worker with no database. Keep it that way unless a real need says otherwise.
+
+### 4. Measured
+
+We can't fix what we don't measure. Logs and traces are retained, and an error passes on the Kofra API's request ID when there is one, so the team can look it up.
 
 ## A note from TODO(owner): owner first name
 
@@ -14,7 +30,7 @@ Channel both "measure twice, cut once" and "yagni". Fight scope creep. Try to ho
 
 The rest of this document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", more as "good defaults". The developer's preferences should be able to override anything here.
 
-TODO(owner): how the owner wants agents to work in this repo.
+Of note: Most Kofra MCP changes come from AI agents running in T3 Code on a shared machine that also runs other projects' dev servers and agents. Be careful with processes, ports and data that are not yours. When you find a problem, fix its cause instead of working around it, and write code the next agent can read and change safely.
 
 ## Terminology
 
@@ -102,7 +118,7 @@ Read the matching doc before changing code in that area; code review enforces th
 
 ## Taste
 
-- TODO(owner): architectural taste: where complexity belongs.
+- Complexity belongs in the build (`tools/`). The Worker stays a thin, stateless MCP handler over a checked content bundle and the Kofra API.
 - Inferred types over annotations. `any` is the enemy.
 - Default to no comment. Write one only for a constraint, external quirk, or invariant the code can't show (1–4 lines max; reviewers enforce this).
 - Security matters, but do not over-index on dev-mode or maintainer-only features. Read [SECURITY.md](SECURITY.md) before auditing or triaging reports.

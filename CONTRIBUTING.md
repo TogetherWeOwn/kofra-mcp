@@ -4,6 +4,17 @@ Kofra MCP serves Kofra's public documentation over MCP and manages workspaces wi
 
 Never commit secrets, `.env` or `.dev.vars` files, or production configuration values. Do not edit `content/` files copied from kofra-api or anything under `generated/` and `discovery/` by hand: change the source and run `tools/sync-content.mjs` or `tools/generate.mjs`.
 
+Kofra MCP is built and maintained by a small team with a clear vision. We are much more bottlenecked by review
+capacity than by ideas or code. So who should contribute? People using Kofra MCP from an agent and hitting
+specific bugs that haven't been addressed by us in a meaningful way.
+
+Things we are explicitly NOT interested in (and we will auto close):
+
+- New features (vouched contributors have [an exception](#vouched-features))
+- Hand edits to copied or generated documentation
+- Tools that do more than the Kofra API allows, or that store account data
+- New transports, runtimes or storage
+
 ## The best way to help
 
 Help us find things we can close.
@@ -38,7 +49,8 @@ A maintainer can ask you to open a PR that is not a bug fix. Link the request.
 <a id="vouched-features"></a>
 
 Vouched contributors in [.github/VOUCHED.td](.github/VOUCHED.td) can also open a small, focused
-feature PR without a request. Everything else on the list above is still closed: TODO(owner): the kinds of change this project does not take.
+feature PR without a request. Everything else on the list above is still closed: hand-edited docs,
+tools beyond the API, and new transports, runtimes or storage.
 
 You can have 3 of these feature PRs open. A fourth is closed. Get one merged or closed, then open it
 again. Bug fix PRs do not count.
