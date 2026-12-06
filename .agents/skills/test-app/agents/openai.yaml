@@ -1,0 +1,4 @@
+interface:
+  display_name: "Kofra MCP Testing"
+  short_description: "Run Kofra MCP locally and call it with an MCP client"
+  default_prompt: "Use $test-app to verify the affected flow in a real run of Kofra MCP."
