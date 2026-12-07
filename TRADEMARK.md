@@ -7,7 +7,7 @@ The [MIT License](./LICENSE) in this repository applies **only to the source cod
 TWO Gaming LLC owns the following marks and brand assets, whether registered or unregistered:
 
 - The names **Kofra** and **Kofra MCP**.
-- TODO(owner): any logos or wordmarks.
+- Any logos and wordmarks used for Kofra or Kofra MCP.
 
 ## Forks and derivative projects
 
@@ -29,7 +29,8 @@ The only official Kofra MCP websites and distributions are:
 
 - Websites: https://kofra.app and https://mcp.kofra.app
 - Source: https://github.com/TogetherWeOwn/kofra-mcp
-- TODO(owner): other official domains and accounts.
+- GitHub organization: https://github.com/TogetherWeOwn
+- Kofra MCP is not published to npm or any other package registry; a package claiming to be it is unofficial.
 
 ## Contact
 
