@@ -22,7 +22,8 @@
 //            plural).
 //
 // Plus two plain-text rules: no e-mail address outside the example and
-// Kofra role domains, and no home-directory path. File paths themselves are
+// Kofra role domains (and the company legal contact, legal@two.gg), and no
+// home-directory path. File paths themselves are
 // checked with the strict, short, e-mail and path rules. It fails closed: a
 // file that cannot be read, or that holds a NUL byte without a binary
 // extension, is a finding.
@@ -76,7 +77,7 @@ const COMMENT_EXT = new Set([
 ]);
 const COMMENT = /(?:^|\s)(?:\/\/+|#|\/\*+|\*)\s?(.*)$/;
 const EMAIL = /[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}/g;
-const EMAIL_OK = /@(example\.(com|org|net)|kofra\.(app|io))$/i;
+const EMAIL_OK = /(^legal@two\.gg$)|@(example\.(com|org|net)|kofra\.(app|io))$/i;
 // Home directories: /home/<name>, /Users/<name>, the root home, ~/<path>, and
 // Windows user folders, with single or doubled (escaped) separators.
 const HOME_PATH =

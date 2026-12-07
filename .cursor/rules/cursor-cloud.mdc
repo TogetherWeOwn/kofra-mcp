@@ -1,0 +1,6 @@
+---
+description: Cloud agent setup
+alwaysApply: true
+---
+
+Install Node 24 and the Vite+ CLI, then run `vp i`. Run the Worker with `vp run dev` (wrangler dev, local Workers runtime, no Cloudflare account needed). See [00_development.md](docs/operations/00_development.md).

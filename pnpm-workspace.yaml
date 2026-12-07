@@ -1,11 +1,27 @@
-# Only these packages may run install scripts (native binaries for the
-# Workers runtime and the bundler).
-onlyBuiltDependencies:
-  - esbuild
-  - workerd
+packages:
+  - oxlint-plugin-kofra
 
-engineStrict: true
+# Successor to onlyBuiltDependencies/ignoredBuiltDependencies (pnpm 11+).
+# true = allowed to run build scripts; false mirrors the pnpm 10 behavior
+# where anything outside onlyBuiltDependencies was silently not built.
+allowBuilds:
+  esbuild: true
+  workerd: true
+
+catalog:
+  "@effect/platform-node": 4.2.0
+  "@effect/vitest": 4.2.0
+  "@types/node": 24.12.4
+  effect: 4.2.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
+  vite-plus: 1.8.0
 
 overrides:
-  # Patch the affected pin in both direct and Wrangler-managed Miniflare installs.
-  'miniflare>ws@8.21.0': 8.23.0 # GHSA-37g9-w4hg-h9qr
+  # GHSA-37g9-w4hg-h9qr: miniflare pins a vulnerable ws.
+  "miniflare>ws@8.21.0": 8.23.0
+  # vp test supplies vitest; a second copy breaks @effect/vitest in the oxlint plugin tests.
+  "@effect/vitest>vitest": "-"
+
+# Unmet peers fail resolution, so a pin outside a dependency's peer range is
+# caught when the lockfile changes instead of scrolling past as a warning.
+strictPeerDependencies: true

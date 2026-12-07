@@ -1,44 +1,53 @@
 {
-	"name": "kofra-mcp",
-	"private": true,
-	"type": "module",
-	"packageManager": "pnpm@10.34.9",
-	"engines": {
-		"node": ">=24"
-	},
-	"scripts": {
-		"content": "node tools/sync-content.mjs",
-		"gen": "node tools/generate.mjs",
-		"lint": "prettier --check . && eslint .",
-		"format": "prettier --write .",
-		"check": "wrangler types && tsc --noEmit",
-		"test:unit": "vitest --run",
-		"build": "node tools/generate.mjs --check && wrangler deploy --dry-run --outdir dist",
-		"build:stdio": "esbuild src/stdio.ts --bundle --packages=external --platform=node --format=esm --external:../generated/content.json --outfile=dist/kofra-mcp.mjs",
-		"test:e2e": "pnpm run build && pnpm run build:stdio && node --test e2e/*.test.mjs",
-		"f7": "node tools/f7/check.mjs",
-		"f7:build": "node tools/f7/check.mjs dist content discovery generated",
-		"dev": "wrangler dev"
-	},
-	"dependencies": {
-		"@modelcontextprotocol/server": "2.4.0",
-		"agents": "0.34.1",
-		"zod": "^4.2.0"
-	},
-	"devDependencies": {
-		"@eslint/js": "^10.0.1",
-		"@modelcontextprotocol/client": "2.4.0",
-		"@types/node": "^24",
-		"esbuild": "0.28.2",
-		"eslint": "^10.16.0",
-		"eslint-config-prettier": "^10.1.9",
-		"globals": "^17.14.0",
-		"miniflare": "5.20261119.0-beta",
-		"prettier": "^3.10.1",
-		"typescript": "^6.0.3",
-		"typescript-eslint": "^8.74.0",
-		"vitest": "^5.1.2",
-		"wrangler": "^4.169.1",
-		"yaml": "2.9.1"
-	}
+  "name": "kofra-mcp",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare": "vp config --no-agent",
+    "dev": "node scripts/dev-runner.ts",
+    "typecheck": "wrangler types && tsc --noEmit && vp run --filter ./oxlint-plugin-kofra typecheck",
+    "tc": "vp run typecheck",
+    "check:changed": "node scripts/check-changed.ts",
+    "lint": "vp lint --report-unused-disable-directives",
+    "knip": "knip",
+    "knip:check": "node scripts/knip-check.ts",
+    "knip:production": "knip --production",
+    "content": "node tools/sync-content.mjs",
+    "gen": "node tools/generate.mjs",
+    "build": "node tools/generate.mjs --check && wrangler deploy --dry-run --outdir dist",
+    "build:stdio": "esbuild src/stdio.ts --bundle --packages=external --platform=node --format=esm --external:../generated/content.json --outfile=dist/kofra-mcp.mjs",
+    "f7": "git ls-files -z -- . ':!:pnpm-lock.yaml' ':!:.claude/**' ':!:.agents/**' ':!:.devcontainer/**' ':!:.github/actions/**' ':!:.macroscope/**' ':!:.github/*.td' | xargs -0 node tools/f7/check.mjs",
+    "f7:build": "node tools/f7/check.mjs dist content discovery generated",
+    "test": "vitest --run && vp run --filter ./oxlint-plugin-kofra test",
+    "test:cached": "node scripts/test-cached.ts",
+    "test:e2e": "vp run build && vp run build:stdio && node --test e2e/*.test.mjs",
+    "fmt": "vp fmt",
+    "fmt:check": "vp fmt --check",
+    "sync:repos": "node scripts/sync-reference-repos.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.34.1",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@coderabbitai/config": "1.2.0",
+    "@effect/tsgo": "0.67.1",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/node": "catalog:",
+    "esbuild": "0.28.2",
+    "knip": "6.34.0",
+    "miniflare": "5.20261119.0-beta",
+    "prettier": "^3.10.1",
+    "typescript": "^6.0.3",
+    "vite": "catalog:",
+    "vite-plus": "catalog:",
+    "vitest": "5.1.1",
+    "wrangler": "^4.169.1",
+    "yaml": "2.9.1"
+  },
+  "engines": {
+    "node": "24"
+  },
+  "packageManager": "pnpm@10.34.9"
 }
