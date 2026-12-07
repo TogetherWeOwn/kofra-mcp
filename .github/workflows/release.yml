@@ -57,7 +57,6 @@ jobs:
       ref: ${{ steps.resolve.outputs.ref }}
       nightly_version: ${{ steps.resolve.outputs.nightly_version }}
       has_changes: ${{ steps.resolve.outputs.has_changes }}
-      nightly_tag: ${{ steps.resolve.outputs.nightly_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -98,7 +97,6 @@ jobs:
               core.notice(`Stable release builds ${sha}, the commit shipped by ${tag}.`);
               core.setOutput('ref', sha);
               core.setOutput('nightly_version', version);
-              core.setOutput('nightly_tag', tag);
             } else {
               core.setOutput('ref', context.sha);
             }
@@ -123,7 +121,6 @@ jobs:
       is_prerelease: ${{ steps.release_meta.outputs.is_prerelease }}
       make_latest: ${{ steps.release_meta.outputs.make_latest }}
       ref: ${{ needs.resolve_commit.outputs.ref }}
-      nightly_tag: ${{ needs.resolve_commit.outputs.nightly_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -252,200 +249,13 @@ jobs:
           vp run test
           vp run test:e2e
 
-  # A nightly is the staging deploy of the triggering commit. The tag and the GitHub
-  # prerelease below exist only after this job succeeds, so a failed deploy leaves
-  # no orphaned tag. $RELEASE_SHA is the commit to deploy; build the Worker bundle
-  # from it once here and let production reuse that bundle.
-  #
-  # kofra-mcp: tools/release/mcp-release.mjs uploads the bundle unchanged with
-  # Wrangler (it runs `pnpm exec wrangler`, hence the pnpm setup), smoke-tests the
-  # public routes and runs the workspace canary through a temporary checker
-  # Worker. See docs/operations/04_worker_deploys.md. Secrets stay on the steps
-  # that need them.
-  deploy_staging:
-    name: Deploy to staging
-    needs: [preflight, quality, test]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'nightly' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
-    timeout-minutes: 30
-    environment: staging
-    permissions:
-      contents: read
-    env:
-      RELEASE_SHA: ${{ needs.preflight.outputs.ref }}
-      RELEASE_VERSION: ${{ needs.preflight.outputs.package_version }}
-      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-      RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
-      TARGET: staging
-      MCP_HOST: ${{ vars.MCP_HOST }}
-      WRANGLER_SEND_METRICS: "false"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-          persist-credentials: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: package.json
-          package-manager-cache: false
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      # Fails if generated/ or discovery/ are stale. The deny-list then scans
-      # exactly what will be uploaded.
-      - name: Build the Worker bundle
-        run: |
-          pnpm run build
-          pnpm run f7:build
-          mv dist release-bundle
-
-      - name: Keep the bundle for the release record
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mcp-worker-bundle
-          path: release-bundle/
-          # A re-run of all jobs re-uploads the same commit's bundle.
-          overwrite: true
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Deploy to staging
-        id: deploy
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node tools/release/mcp-release.mjs deploy
-
-      - name: Smoke-test the public routes anonymously
-        env:
-          RELEASE_VERSION: ${{ steps.deploy.outputs.version }}
-        run: node tools/release/mcp-release.mjs smoke
-
-      - name: Check the workspace through a private service binding
-        id: canary
-        timeout-minutes: 5
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          MCP_CANARY_TOKEN: ${{ secrets.MCP_CANARY_TOKEN }}
-          MCP_CANARY_WORKSPACE: ${{ secrets.MCP_CANARY_WORKSPACE }}
-          RELEASE_VERSION: ${{ steps.deploy.outputs.version }}
-        run: node tools/release/mcp-release.mjs canary
-
-      - name: Recover checker cleanup after a failed or cancelled check
-        if: always() && steps.canary.outputs.checker != '' && steps.canary.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          RELEASE_CHECKER: ${{ steps.canary.outputs.checker }}
-        run: node tools/release/mcp-release.mjs cleanup
-
-  # A stable release deploys the exact commit of the latest published nightly (see
-  # resolve_commit), so production never runs a commit that did not run on staging.
-  # The `production` environment admits only main and v* tags. Promote the
-  # staging bundle attached to that nightly's release rather than building it again.
-  deploy_production:
-    name: Deploy to production
-    needs: [preflight, quality, test]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'stable' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
-    timeout-minutes: 30
-    environment: production
-    permissions:
-      contents: read
-    env:
-      RELEASE_SHA: ${{ needs.preflight.outputs.ref }}
-      RELEASE_VERSION: ${{ needs.preflight.outputs.package_version }}
-      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-      RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
-      TARGET: production
-      MCP_HOST: ${{ vars.MCP_HOST }}
-      WRANGLER_SEND_METRICS: "false"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-          persist-credentials: false
-
-      # Only a bundle a nightly deployed to staging can reach production. A pushed
-      # stable tag has no nightly behind it: dispatch a `stable` release instead.
-      - name: Download the staged bundle
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NIGHTLY_TAG: ${{ needs.preflight.outputs.nightly_tag }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$NIGHTLY_TAG" ]]; then
-            echo "Production only promotes the bundle a nightly staged. Dispatch the release with channel stable." >&2
-            exit 1
-          fi
-          gh release download "$NIGHTLY_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern 'kofra-mcp-worker.tgz' --pattern 'kofra-mcp-worker.tgz.sha256' --dir "$RUNNER_TEMP"
-          (cd "$RUNNER_TEMP" && sha256sum --check kofra-mcp-worker.tgz.sha256)
-          mkdir release-bundle
-          tar -xzf "$RUNNER_TEMP/kofra-mcp-worker.tgz" -C release-bundle
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: package.json
-          package-manager-cache: false
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Deploy to production
-        id: deploy
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node tools/release/mcp-release.mjs deploy
-
-      - name: Smoke-test the public routes anonymously
-        env:
-          RELEASE_VERSION: ${{ steps.deploy.outputs.version }}
-        run: node tools/release/mcp-release.mjs smoke
-
-      - name: Check the workspace through a private service binding
-        id: canary
-        timeout-minutes: 5
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          MCP_CANARY_TOKEN: ${{ secrets.MCP_CANARY_TOKEN }}
-          MCP_CANARY_WORKSPACE: ${{ secrets.MCP_CANARY_WORKSPACE }}
-          RELEASE_VERSION: ${{ steps.deploy.outputs.version }}
-        run: node tools/release/mcp-release.mjs canary
-
-      - name: Recover checker cleanup after a failed or cancelled check
-        if: always() && steps.canary.outputs.checker != '' && steps.canary.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          RELEASE_CHECKER: ${{ steps.canary.outputs.checker }}
-        run: node tools/release/mcp-release.mjs cleanup
-
-  # Tags and publishes the release record last, after the deploy it describes.
-  # A nightly carries the Worker bundle it deployed, so a stable release can
-  # promote exactly that bundle.
+  # Tags and publishes the release record. Production deploys on every merge to
+  # main (deploy-production.yml), so a release only labels a commit that is
+  # already live; it deploys nothing and carries no bundle.
   release:
     name: Publish GitHub Release
-    needs: [preflight, quality, test, deploy_staging, deploy_production]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && (needs.deploy_staging.result == 'success' || needs.deploy_staging.result == 'skipped') && (needs.deploy_production.result == 'success' || needs.deploy_production.result == 'skipped') }}
+    needs: [preflight, quality, test]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
@@ -458,21 +268,6 @@ jobs:
           # Release notes need history back to the previous tag, not file contents.
           fetch-depth: 0
           filter: blob:none
-
-      - name: Download the staged bundle
-        if: needs.preflight.outputs.release_channel == 'nightly'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: mcp-worker-bundle
-          path: ${{ runner.temp }}/release-bundle
-
-      - name: Pack the staged bundle
-        if: needs.preflight.outputs.release_channel == 'nightly'
-        run: |
-          set -euo pipefail
-          mkdir -p release-assets
-          tar -czf release-assets/kofra-mcp-worker.tgz -C "$RUNNER_TEMP/release-bundle" .
-          (cd release-assets && sha256sum kofra-mcp-worker.tgz > kofra-mcp-worker.tgz.sha256)
 
       # A preview release gets a warning instead of generated notes. Generated
       # notes would list every commit since the previous preview, which is
@@ -505,8 +300,6 @@ jobs:
           prerelease: ${{ needs.preflight.outputs.is_prerelease }}
           draft: ${{ needs.preflight.outputs.is_prerelease }}
           make_latest: ${{ needs.preflight.outputs.make_latest }}
-          files: ${{ needs.preflight.outputs.release_channel == 'nightly' && 'release-assets/*' || '' }}
-          fail_on_unmatched_files: true
           token: ${{ github.token }}
 
       - name: Publish first release
@@ -521,8 +314,6 @@ jobs:
           prerelease: ${{ needs.preflight.outputs.is_prerelease }}
           draft: ${{ needs.preflight.outputs.is_prerelease }}
           make_latest: ${{ needs.preflight.outputs.make_latest }}
-          files: ${{ needs.preflight.outputs.release_channel == 'nightly' && 'release-assets/*' || '' }}
-          fail_on_unmatched_files: true
           token: ${{ github.token }}
 
       # The action keeps a stable release a draft until its assets finish uploading, but publishes a

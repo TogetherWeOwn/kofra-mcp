@@ -1,7 +1,9 @@
-// Release steps for the protected release workflow: `deploy` uploads the
-// checked CI bundle in release-bundle/ and attaches the release hostname as a
+// Deploy steps for the production and preview workflows: `deploy` uploads the
+// CI bundle in release-bundle/ and, for production, attaches the release hostname as a
 // Workers Custom Domain; `smoke` checks the public routes anonymously and the
 // workspace endpoint through a temporary Worker with a private binding.
+// TARGET=preview (with STAGE=pr-<n>) deploys the pull request's own test Worker,
+// `ts-kofra-mcp-pr<n>`, on workers.dev only; `destroy` removes it.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
@@ -30,23 +32,31 @@ import {
 } from './smoke-checks.mjs';
 
 const PRODUCTION_HOST = 'mcp.kofra.app';
-const TARGETS = {
-	production: { worker: 'kofra-mcp-docs', api: 'https://api.kofra.app' },
-	staging: { worker: 'kofra-mcp-docs-staging', api: 'https://api-staging.kofra.app' }
-};
+const PRODUCTION = { worker: 'kofra-mcp-docs', api: 'https://api.kofra.app' };
+/** A preview Worker talks to the staging API and never owns a custom domain. */
+const PREVIEW_API = 'https://api-staging.kofra.app';
 const ZONE = 'kofra.app';
 const BUNDLE = 'release-bundle';
+/** The test Worker name of a preview stage (`pr-<n>`). */
+export function previewWorker(stage) {
+	check(/^pr-[1-9][0-9]{0,8}$/.test(stage ?? ''), 'Missing or invalid STAGE');
+	return `ts-kofra-mcp-${stage.replace('-', '')}`;
+}
+
 /** The release target, its Worker, API origin and hostname. */
 export function releaseSettings(env) {
 	const target = env.TARGET;
-	check(Object.hasOwn(TARGETS, target), 'Invalid release target');
+	check(target === 'production' || target === 'preview', 'Invalid release target');
+	if (target === 'preview') {
+		return { target, host: '', preview: true, worker: previewWorker(env.STAGE), api: PREVIEW_API };
+	}
 	const host = env.MCP_HOST ?? '';
 	check(/^[a-z0-9]+(?:-[a-z0-9]+)*\.kofra\.app$/.test(host), 'Missing or invalid MCP_HOST');
 	check(
 		(target === 'production') === (host === PRODUCTION_HOST),
 		'Only the production release serves mcp.kofra.app'
 	);
-	return { target, host, ...TARGETS[target] };
+	return { target, host, ...PRODUCTION };
 }
 
 /** Removes JSONC comments and trailing commas outside strings. */
@@ -82,7 +92,7 @@ export function releaseConfig(source, settings, files) {
 		find_additional_modules: true,
 		base_dir: '.',
 		rules: [{ type: 'Text', globs: ['*-content.json'], fallthrough: false }],
-		workers_dev: false,
+		workers_dev: settings.preview === true,
 		preview_urls: false,
 		upload_source_maps: false,
 		vars: { KOFRA_API_ORIGIN: settings.api },
@@ -135,35 +145,41 @@ async function deploy(env) {
 	const digest = createHash('sha256')
 		.update(readFileSync(join(BUNDLE, 'index.js')))
 		.digest('hex');
-	console.log(`Deploying ${settings.worker} (index.js sha256 ${digest}) to ${settings.host}`);
+	console.log(
+		`Deploying ${settings.worker} (index.js sha256 ${digest}) to ${settings.host || 'its workers.dev address'}`
+	);
 
 	const domainsPath = `/accounts/${account}/workers/domains`;
-	const existing = (await api(`${domainsPath}?hostname=${settings.host}`)).filter(
-		(entry) => entry.hostname === settings.host
-	);
-	check(existing.length <= 1, 'Unexpected Custom Domain records');
-	const zones = await api(`/zones?name=${ZONE}&status=active&account.id=${account}`);
-	check(zones.length === 1, 'Expected one active kofra.app zone in the deployment account');
-	const zone = zones[0].id;
-	// A matching Workers Route takes priority over the Custom Domain release Worker.
-	const checkRoutes = async () => {
-		const routes = await api(`/zones/${zone}/workers/routes`);
-		check(
-			!routes.some(({ pattern }) => routeMatchesHost(pattern, settings.host)),
-			'A Workers Route matches the release hostname'
+	let zone;
+	let checkRoutes = async () => {};
+	if (!settings.preview) {
+		const existing = (await api(`${domainsPath}?hostname=${settings.host}`)).filter(
+			(entry) => entry.hostname === settings.host
 		);
-	};
-	await checkRoutes();
-	if (existing.length) {
-		check(existing[0].service === settings.worker, 'The hostname belongs to another Worker');
-	} else {
-		// A wildcard record answers for every name without its own record.
-		for (const name of [settings.host, `*.${ZONE}`]) {
-			const records = await api(`/zones/${zone}/dns_records?name.exact=${name}`);
+		check(existing.length <= 1, 'Unexpected Custom Domain records');
+		const zones = await api(`/zones?name=${ZONE}&status=active&account.id=${account}`);
+		check(zones.length === 1, 'Expected one active kofra.app zone in the deployment account');
+		zone = zones[0].id;
+		// A matching Workers Route takes priority over the Custom Domain release Worker.
+		checkRoutes = async () => {
+			const routes = await api(`/zones/${zone}/workers/routes`);
 			check(
-				!records.some(({ type }) => ['A', 'AAAA', 'CNAME', 'NS'].includes(type)),
-				'An existing DNS record serves the release hostname'
+				!routes.some(({ pattern }) => routeMatchesHost(pattern, settings.host)),
+				'A Workers Route matches the release hostname'
 			);
+		};
+		await checkRoutes();
+		if (existing.length) {
+			check(existing[0].service === settings.worker, 'The hostname belongs to another Worker');
+		} else {
+			// A wildcard record answers for every name without its own record.
+			for (const name of [settings.host, `*.${ZONE}`]) {
+				const records = await api(`/zones/${zone}/dns_records?name.exact=${name}`);
+				check(
+					!records.some(({ type }) => ['A', 'AAAA', 'CNAME', 'NS'].includes(type)),
+					'An existing DNS record serves the release hostname'
+				);
+			}
 		}
 	}
 
@@ -203,36 +219,49 @@ async function deploy(env) {
 	);
 	const version = uploaded;
 
-	await api(domainsPath, {
-		method: 'PUT',
-		body: {
-			hostname: settings.host,
-			service: settings.worker,
-			zone_id: zone,
-			enabled: true,
-			previews_enabled: false
-		}
-	});
-	const attached = (await api(`${domainsPath}?hostname=${settings.host}`)).filter(
-		(entry) => entry.hostname === settings.host
-	);
-	check(
-		attached.length === 1 &&
-			attached[0].service === settings.worker &&
-			attached[0].enabled === true &&
-			attached[0].previews_enabled === false,
-		'The Custom Domain readback did not show the release Worker without previews'
-	);
-	// Check for a route added during deployment before probing the public hostname.
-	await checkRoutes();
-	const subdomain = await api(`/accounts/${account}/workers/scripts/${settings.worker}/subdomain`);
-	check(
-		subdomain.enabled === false && subdomain.previews_enabled === false,
-		'The workers.dev route or its previews are still enabled'
-	);
-	console.log(
-		`Version ${version} of ${settings.worker} serves ${settings.host}; workers.dev is off.`
-	);
+	if (settings.preview) {
+		const subdomain = await api(
+			`/accounts/${account}/workers/scripts/${settings.worker}/subdomain`
+		);
+		check(
+			subdomain.enabled === true && subdomain.previews_enabled === false,
+			'The preview workers.dev route is not enabled without per-version previews'
+		);
+		console.log(`Version ${version} of ${settings.worker} serves its workers.dev address.`);
+	} else {
+		await api(domainsPath, {
+			method: 'PUT',
+			body: {
+				hostname: settings.host,
+				service: settings.worker,
+				zone_id: zone,
+				enabled: true,
+				previews_enabled: false
+			}
+		});
+		const attached = (await api(`${domainsPath}?hostname=${settings.host}`)).filter(
+			(entry) => entry.hostname === settings.host
+		);
+		check(
+			attached.length === 1 &&
+				attached[0].service === settings.worker &&
+				attached[0].enabled === true &&
+				attached[0].previews_enabled === false,
+			'The Custom Domain readback did not show the release Worker without previews'
+		);
+		// Check for a route added during deployment before probing the public hostname.
+		await checkRoutes();
+		const subdomain = await api(
+			`/accounts/${account}/workers/scripts/${settings.worker}/subdomain`
+		);
+		check(
+			subdomain.enabled === false && subdomain.previews_enabled === false,
+			'The workers.dev route or its previews are still enabled'
+		);
+		console.log(
+			`Version ${version} of ${settings.worker} serves ${settings.host}; workers.dev is off.`
+		);
+	}
 	if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `version=${version}\n`);
 }
 
@@ -255,6 +284,36 @@ export function routeMatchesHost(pattern, host) {
 		.toLowerCase();
 	if (hostPart.startsWith('*')) return host.endsWith(hostPart.slice(1));
 	return hostPart === host;
+}
+
+/** The workers.dev address of a preview Worker. */
+async function previewHost(env, worker) {
+	const { subdomain } = await cloudflareApi(env)(
+		`/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/subdomain`
+	);
+	check(
+		/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(subdomain ?? ''),
+		'The account has no workers.dev subdomain'
+	);
+	return `${worker}.${subdomain}.workers.dev`;
+}
+
+/** Deletes the preview Worker of STAGE; a Worker that is already gone counts as done. */
+export async function destroyPreview(env) {
+	const settings = releaseSettings({ ...env, TARGET: 'preview' });
+	const api = cloudflareApi(env);
+	try {
+		await api(
+			`/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${settings.worker}?force=true`,
+			{
+				method: 'DELETE'
+			}
+		);
+	} catch (error) {
+		// Already gone (never deployed, or swept): nothing left to remove.
+		if (!(error instanceof ReleaseError && error.message.includes('HTTP 404'))) throw error;
+	}
+	console.log(`${settings.worker} is removed.`);
 }
 
 export async function smokePublic({ base, version, waitMs = 480_000 }, fetch = globalThis.fetch) {
@@ -317,8 +376,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 		const command = process.argv[2];
 		if (command === 'deploy') await deploy(process.env);
 		else if (command === 'smoke') {
-			const { host } = releaseSettings(process.env);
+			const settings = releaseSettings(process.env);
+			const host = settings.preview
+				? await previewHost(process.env, settings.worker)
+				: settings.host;
 			await smokePublic({ base: `https://${host}`, version: process.env.RELEASE_VERSION });
+		} else if (command === 'destroy') {
+			await destroyPreview(process.env);
 		} else if (command === 'canary') {
 			const env = process.env;
 			const { worker } = releaseSettings(env);
@@ -336,7 +400,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 		} else if (command === 'cleanup') {
 			const env = process.env;
 			await deleteChecker(cloudflareApi(env), env.CLOUDFLARE_ACCOUNT_ID, env.RELEASE_CHECKER);
-		} else throw new ReleaseError('Usage: mcp-release.mjs deploy|smoke|canary|cleanup');
+		} else throw new ReleaseError('Usage: mcp-release.mjs deploy|smoke|canary|cleanup|destroy');
 	} catch (error) {
 		// Network and parser errors can quote URLs, headers or response data.
 		console.error(error instanceof ReleaseError ? error.message : 'Release step failed');

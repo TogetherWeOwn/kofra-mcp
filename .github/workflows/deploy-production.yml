@@ -1,0 +1,110 @@
+name: Deploy production
+
+on:
+  push:
+    branches:
+      - main
+  # Redeploys main after a variable or secret change. To undo a bad deploy, fix
+  # forward on main; the previous Worker version can also be restored with
+  # `wrangler rollback` (docs/operations/04_worker_deploys.md).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: none
+
+concurrency:
+  group: kofra-mcp-production
+  cancel-in-progress: false
+
+jobs:
+  deploy_production:
+    name: Deploy production
+    # A manual run from another branch would deploy that branch to production.
+    if: github.repository == 'TogetherWeOwn/kofra-mcp' && github.ref == 'refs/heads/main'
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      statuses: write
+    environment:
+      name: production
+    env:
+      TARGET: production
+      MCP_HOST: ${{ vars.MCP_HOST }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Fails if generated/ or discovery/ are stale. The deny-list then scans
+      # exactly what will be uploaded.
+      - name: Build the Worker bundle
+        run: |
+          pnpm run build
+          pnpm run f7:build
+          mv dist release-bundle
+
+      # tools/release/mcp-release.mjs uploads the bundle unchanged with Wrangler,
+      # attaches the Custom Domain, smoke-tests the public routes anonymously and
+      # runs the workspace canary through a temporary checker Worker. See
+      # docs/operations/04_worker_deploys.md.
+      - name: Deploy production Worker
+        id: deploy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node tools/release/mcp-release.mjs deploy
+
+      - name: Smoke-test the public routes anonymously
+        env:
+          RELEASE_VERSION: ${{ steps.deploy.outputs.version }}
+        run: node tools/release/mcp-release.mjs smoke
+
+      - name: Check the workspace through a private service binding
+        id: canary
+        timeout-minutes: 5
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MCP_CANARY_TOKEN: ${{ secrets.MCP_CANARY_TOKEN }}
+          MCP_CANARY_WORKSPACE: ${{ secrets.MCP_CANARY_WORKSPACE }}
+          RELEASE_VERSION: ${{ steps.deploy.outputs.version }}
+        run: node tools/release/mcp-release.mjs canary
+
+      - name: Recover checker cleanup after a failed or cancelled check
+        if: always() && steps.canary.outputs.checker != '' && steps.canary.outcome != 'success'
+        timeout-minutes: 2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RELEASE_CHECKER: ${{ steps.canary.outputs.checker }}
+        run: node tools/release/mcp-release.mjs cleanup
+
+      - name: Publish production deploy commit status
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: context.sha,
+              state: "success",
+              context: "deploy / production",
+              description: "Production deploy completed.",
+              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            });

@@ -1,0 +1,104 @@
+name: Deploy MCP preview
+
+# Labeling a same-repository PR `preview` deploys the test Worker
+# `ts-kofra-mcp-pr<n>` on workers.dev, built from the PR head and pointed at the
+# staging Kofra API. It never gets a custom domain or route. This job runs the
+# PR's own code with the `staging` environment's credentials, so it is limited to
+# same-repository PRs, which only people with write access can open and label.
+# Teardown is in mcp-preview-cleanup.yml and never runs PR code; the hourly
+# test-site-sweep.yml is the backstop.
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: kofra-mcp-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  deploy_preview:
+    name: Deploy MCP preview
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'preview')
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    environment:
+      name: staging
+    env:
+      TARGET: preview
+      STAGE: pr-${{ github.event.pull_request.number }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - name: Confirm the PR is still open and labeled
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          state=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state,labels \
+            --jq 'if .state == "OPEN" and any(.labels[]; .name == "preview") then "ok" else "stale" end')
+          if [ "$state" != "ok" ]; then
+            echo "PR #$PR_NUMBER is no longer open with preview; not deploying." >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the Worker bundle
+        run: |
+          pnpm run build
+          mv dist release-bundle
+
+      - name: Deploy preview stage
+        id: deploy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node tools/release/mcp-release.mjs deploy
+
+      - name: Smoke-test the public routes anonymously
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RELEASE_VERSION: ${{ steps.deploy.outputs.version }}
+        run: node tools/release/mcp-release.mjs smoke
+
+      - name: Check the workspace through a private service binding
+        id: canary
+        timeout-minutes: 5
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MCP_CANARY_TOKEN: ${{ secrets.MCP_CANARY_TOKEN }}
+          MCP_CANARY_WORKSPACE: ${{ secrets.MCP_CANARY_WORKSPACE }}
+          RELEASE_VERSION: ${{ steps.deploy.outputs.version }}
+        run: node tools/release/mcp-release.mjs canary
+
+      - name: Recover checker cleanup after a failed or cancelled check
+        if: always() && steps.canary.outputs.checker != '' && steps.canary.outcome != 'success'
+        timeout-minutes: 2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RELEASE_CHECKER: ${{ steps.canary.outputs.checker }}
+        run: node tools/release/mcp-release.mjs cleanup

@@ -59,7 +59,7 @@ The most common defect in this repo is a change that works on the path you teste
 
 See [00_development.md](docs/operations/00_development.md) for setup, content sync, and the commands CI runs. Agent-specific rules:
 
-- **Cloudflare:** local commands need no Cloudflare account. Never run `wrangler deploy`, `wrangler rollback` or `tools/release/mcp-release.mjs` yourself; releases go through `.github/workflows/release.yml`.
+- **Cloudflare:** local commands need no Cloudflare account. Never run `wrangler deploy`, `wrangler rollback` or `tools/release/mcp-release.mjs` yourself. **Merging to `main` deploys production automatically** (`.github/workflows/deploy-production.yml`); there is no staging step. Label a same-repository PR `preview` for a test Worker on `workers.dev`. `.github/workflows/release.yml` only tags versions of what is live.
 - **Process lifecycle:** Start dev servers, and builds from your own shell so they exit with your session—never detach with `systemd-run`, `nohup`, `setsid`, or `tmux` unless asked. Stop background tasks with your harness's own stop.
 - **e2e:** `vp run test:e2e` builds `dist/` and starts its own `wrangler dev`; let it finish before you start another.
 - **Extra checkouts:** Put `git worktree add` next to this worktree, not in `/tmp`, and remove it when done.

@@ -1,6 +1,6 @@
 # Worker deploys
 
-The release workflow ([03_release.md](./03_release.md)) calls [`tools/release/mcp-release.mjs`](../../tools/release/mcp-release.mjs) to deploy. Nightly releases deploy to staging; a stable release promotes the exact bundle the latest nightly deployed.
+The `Deploy production` workflow runs on every merge to `main`, and the `MCP preview` workflow on a labeled pull request ([03_release.md](./03_release.md)). Both call [`tools/release/mcp-release.mjs`](../../tools/release/mcp-release.mjs) to deploy, with `TARGET=production` or `TARGET=preview`.
 
 ## What a deploy does
 
@@ -19,26 +19,28 @@ header. The release deletes the checker, including
 its secrets, and verifies its absence. The checker's trigger expires after five minutes. The hourly test
 Worker sweep (`.github/workflows/test-site-sweep.yml`) deletes orphaned release checkers once they are at least one hour old.
 
-| Environment  | Worker                   | Host                                  | Workspace API     |
-| ------------ | ------------------------ | ------------------------------------- | ----------------- |
-| `staging`    | `kofra-mcp-docs-staging` | the environment's `MCP_HOST` variable | staging Kofra API |
-| `production` | `kofra-mcp-docs`         | `https://mcp.kofra.app`               | `api.kofra.app`   |
+| Target       | Worker               | Host                                                      | Workspace API     |
+| ------------ | -------------------- | --------------------------------------------------------- | ----------------- |
+| `production` | `kofra-mcp-docs`     | `https://mcp.kofra.app` (Custom Domain)                   | `api.kofra.app`   |
+| `preview`    | `ts-kofra-mcp-pr<n>` | its `workers.dev` address only; no route or custom domain | staging Kofra API |
+
+`mcp-release.mjs destroy` (with `STAGE=pr-<n>`) deletes a preview Worker; the previews' cleanup workflow and the hourly sweep both call or mirror it.
 
 ## Environment setup
 
-Each GitHub environment (`staging`, `production`) holds `CLOUDFLARE_ACCOUNT_ID`,
+Each GitHub environment (`staging`, which previews use, and `production`) holds `CLOUDFLARE_ACCOUNT_ID`,
 a `CLOUDFLARE_API_TOKEN` with account-level Workers Scripts Write and, on the `kofra.app` zone, Zone Read, DNS Read and Workers Routes Write, `MCP_CANARY_TOKEN`,
 `MCP_CANARY_WORKSPACE`, and the `MCP_HOST` variable. The deployment account needs a registered `workers.dev`
 subdomain for the checker trigger. Both environments use the same Workers account so the hourly sweep
-can cover both.
+can cover both. `production` admits only `main` and has no reviewers or wait timer; `staging` has no protection rules.
 
 ## Watching and rolling back
 
-Deploy to staging first. After a production deploy, watch health and errors for at least 30 minutes, and roll back promptly if a regression appears.
+A merge deploys production at once. After a deploy, watch health and errors, and fix forward or roll back promptly if a regression appears.
 
 Use `Kofra-Request-Id` to look up an HTTP request in Workers Logs and sampled Traces. Logs retain
 the request ID, method, route category and status.
 
 To roll back, run `vp exec wrangler rollback <known-good-version-id> --name <worker>` with that environment's
-token, naming `kofra-mcp-docs` or `kofra-mcp-docs-staging` explicitly. Each release log prints the version
+token, naming `kofra-mcp-docs` explicitly. Each release log prints the version
 it deployed. To switch the service off, detach the Custom Domain.

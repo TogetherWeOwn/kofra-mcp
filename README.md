@@ -4,7 +4,7 @@ Kofra MCP serves public documentation and uses a scoped Kofra API token for work
 The Cloudflare Worker serves Streamable HTTP.
 Local clients can run the same server over stdio.
 
-**Status:** production target `https://mcp.kofra.app`, released only by the protected release workflow.
+**Status:** production target `https://mcp.kofra.app`, deployed automatically by the `Deploy production` workflow on every merge to `main`.
 
 **Indexing:** `X-Robots-Tag: noindex` on every response (pages, discovery files, MCP answers and errors) is
 the authoritative no-index control for the preview. `/robots.txt` also disallows everything, deliberately,
