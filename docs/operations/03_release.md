@@ -10,7 +10,7 @@ required checks and review on the pull request. This page covers that deploy, pr
 
 - Merging to `main` starts `Deploy production`: build the Worker bundle, upload it, attach the Custom Domain,
   smoke-test the public routes and run the workspace canary. The job has a 15-minute timeout and a
-  `kofra-mcp-production` concurrency group that queues, never cancels, a deploy in progress.
+  `kofra-mcp-production` concurrency key that queues, never cancels, a deploy in progress.
 - The `production` environment has one protection: it admits only `main`. No required reviewers, no wait timer.
 - To redeploy `main` after a variable or secret change, run `Deploy production` from the Actions tab (`main` only).
 - **Rolling back.** Fix forward with a new merge, or revert the bad commit on `main`; the revert deploys like any
