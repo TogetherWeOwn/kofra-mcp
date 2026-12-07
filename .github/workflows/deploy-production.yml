@@ -71,6 +71,7 @@ jobs:
         run: node tools/release/mcp-release.mjs deploy
 
       - name: Smoke-test the public routes anonymously
+        timeout-minutes: 6
         env:
           RELEASE_VERSION: ${{ steps.deploy.outputs.version }}
         run: node tools/release/mcp-release.mjs smoke

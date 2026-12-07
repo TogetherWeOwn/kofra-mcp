@@ -15,10 +15,6 @@ permissions:
   contents: read
   pull-requests: read
 
-concurrency:
-  group: kofra-mcp-preview-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
-
 jobs:
   deploy_preview:
     name: Deploy MCP preview
@@ -27,6 +23,11 @@ jobs:
       contains(github.event.pull_request.labels.*.name, 'preview')
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 20
+    # Job-level, so a run the `if` skips never takes the group's pending slot and
+    # replaces a queued teardown (see mcp-preview-cleanup.yml).
+    concurrency:
+      group: kofra-mcp-preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     environment:
       name: staging
     env:
