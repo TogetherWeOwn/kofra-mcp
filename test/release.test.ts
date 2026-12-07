@@ -110,20 +110,46 @@ describe('release settings', () => {
 			worker: 'kofra-mcp-docs',
 			api: 'https://api.kofra.app'
 		});
-		expect(releaseSettings({ TARGET: 'staging', MCP_HOST: HOST })).toMatchObject({
-			worker: 'kofra-mcp-docs-staging',
+		expect(releaseSettings({ TARGET: 'preview', STAGE: 'pr-17' })).toEqual({
+			target: 'preview',
+			host: '',
+			preview: true,
+			worker: 'ts-kofra-mcp-pr17',
 			api: 'https://api-staging.kofra.app'
 		});
 		for (const settings of [
-			{ TARGET: 'staging', MCP_HOST: 'mcp.kofra.app' },
 			{ TARGET: 'production', MCP_HOST: HOST },
-			{ TARGET: 'staging', MCP_HOST: 'mcp.example.com' },
-			{ TARGET: 'staging', MCP_HOST: 'kofra.app' },
+			{ TARGET: 'production', MCP_HOST: 'mcp.example.com' },
+			{ TARGET: 'production', MCP_HOST: 'kofra.app' },
+			{ TARGET: 'production' },
+			{ TARGET: 'staging', MCP_HOST: HOST },
 			{ TARGET: 'preview', MCP_HOST: HOST },
-			{ TARGET: 'staging' }
+			{ TARGET: 'preview', STAGE: 'main' },
+			{ TARGET: 'preview', STAGE: 'pr-0' },
+			{ TARGET: 'preview', STAGE: 'pr-1-x' }
 		]) {
 			expect(() => releaseSettings(settings)).toThrow();
 		}
+	});
+
+	it('serves a preview Worker on workers.dev and production only on its Custom Domain', () => {
+		const source = parseJsonc(readFileSync('wrangler.jsonc', 'utf8'));
+		const files = ['index.js', `${'a'.repeat(40)}-content.json`];
+		expect(
+			releaseConfig(source, releaseSettings({ TARGET: 'preview', STAGE: 'pr-9' }), files)
+		).toMatchObject({
+			name: 'ts-kofra-mcp-pr9',
+			workers_dev: true,
+			preview_urls: false,
+			vars: { KOFRA_API_ORIGIN: 'https://api-staging.kofra.app' }
+		});
+		expect(
+			releaseConfig(
+				source,
+				releaseSettings({ TARGET: 'production', MCP_HOST: 'mcp.kofra.app' }),
+				files
+			)
+		).toMatchObject({ name: 'kofra-mcp-docs', workers_dev: false });
 	});
 
 	it('uploads the CI bundle unchanged with no workers.dev route', () => {
@@ -131,16 +157,16 @@ describe('release settings', () => {
 		const files = ['index.js', `${'a'.repeat(40)}-content.json`, 'index.js.map', 'README.md'];
 		const config = releaseConfig(
 			source,
-			releaseSettings({ TARGET: 'staging', MCP_HOST: HOST }),
+			releaseSettings({ TARGET: 'production', MCP_HOST: 'mcp.kofra.app' }),
 			files
 		);
 		expect(config).toMatchObject({
-			name: 'kofra-mcp-docs-staging',
+			name: 'kofra-mcp-docs',
 			main: 'index.js',
 			no_bundle: true,
 			workers_dev: false,
 			preview_urls: false,
-			vars: { KOFRA_API_ORIGIN: 'https://api-staging.kofra.app' },
+			vars: { KOFRA_API_ORIGIN: 'https://api.kofra.app' },
 			worker_loaders: [{ binding: 'PRIVATE_API' }],
 			version_metadata: { binding: 'CF_VERSION_METADATA' },
 			observability: {
@@ -154,7 +180,9 @@ describe('release settings', () => {
 		});
 		expect(config).not.toHaveProperty('routes');
 		expect(() =>
-			releaseConfig(source, releaseSettings({ TARGET: 'staging', MCP_HOST: HOST }), ['index.js'])
+			releaseConfig(source, releaseSettings({ TARGET: 'production', MCP_HOST: 'mcp.kofra.app' }), [
+				'index.js'
+			])
 		).toThrow();
 	});
 });

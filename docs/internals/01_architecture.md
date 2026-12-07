@@ -7,7 +7,7 @@ One Cloudflare Worker (`kofra-mcp-docs`, entry `src/index.ts`) serves stateless 
 - **Data:** none beyond the content bundle. `generated/content.json` is compiled into the Worker as a Text module. There is no database, KV, R2, Durable Object, queue or service binding.
 - **Bindings:** a Worker Loader (`PRIVATE_API`) for private API calls and version metadata (`CF_VERSION_METADATA`).
 - **Exposure:** the production Worker serves `mcp.kofra.app` through a Custom Domain. Releases turn its `workers.dev` and per-version preview URLs off.
-- **Environments:** GitHub `staging` (Worker `kofra-mcp-docs-staging`, staging Kofra API) and `production` (`kofra-mcp-docs`, `api.kofra.app`). The wrangler config defines no environments; the release script supplies them.
+- **Environments:** GitHub `production` (Worker `kofra-mcp-docs`, `api.kofra.app`), deployed on every merge to `main`, and `staging`, the credentials for per-PR preview Workers (`ts-kofra-mcp-pr<n>` on `workers.dev`, staging Kofra API). The wrangler config defines no environments; the release script supplies them.
 - **Costs:** Workers and Dynamic Workers usage, with retained Logs and sampled Traces (`wrangler.jsonc`).
 
 ## Trust boundaries
