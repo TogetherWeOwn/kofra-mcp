@@ -349,7 +349,7 @@ describe('line endings in the build-time sanitising check', () => {
 		try {
 			expect(generate({ check: true }).problems, 'outputs must be current first').toEqual([]);
 			planted = true;
-			writeFileSync(robots, original.toString('utf8').replace('\n', '\r\r\n'));
+			writeFileSync(robots, `\r${original.toString('utf8')}`);
 			chmodSync(robots, 0o444);
 			writeFileSync(extra, '# Extra\n');
 			expect(generate({ check: true }).problems).toEqual(problems);
