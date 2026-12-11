@@ -400,7 +400,9 @@ export function brokenReferences(pages, doc) {
 	for (const schema of Object.values(doc.components?.schemas ?? {}))
 		for (const [name, value] of Object.entries(fieldsOf(schema)))
 			fields.set(name, [...(fields.get(name) ?? []), value]);
-	const prose = new Map(pages.map(({ slug, text }) => [slug, text.replace(/```[\s\S]*?```/g, '')]));
+	const prose = new Map(
+		pages.map(({ slug, text }) => [slug, text.replace(/(```|~~~)[\s\S]*?\1/g, '')])
+	);
 	const headings = new Map(
 		pages.map(({ slug }) => [
 			slug,

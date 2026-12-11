@@ -77,7 +77,7 @@ describe('guide references', () => {
 		const pages = [
 			{
 				slug: 'guide',
-				text: '# Guide\n\n[a](other.md#first-step) [b](other.md#gone) [c](missing.md) [d](absent.md "Title")\n\n`upload_24h.used_bytes` `upload_24h.measured`\n\n```md\n[x](example.md)\n```\n\n[e]: gone.md\n'
+				text: '# Guide\n\n[a](other.md#first-step) [b](other.md#gone) [c](missing.md) [d](absent.md "Title")\n\n`upload_24h.used_bytes` `upload_24h.measured`\n\n```md\n[x](example.md)\n```\n\n~~~md\n[y](elsewhere.md)\n~~~\n\n[e]: gone.md\n'
 			},
 			{ slug: 'other', text: '# Other\n\n## First step\n' },
 			{ slug: 'api/example', text: '# Example\n\n## Parameters\n\n[p](#parameters) [q](#nope)\n' }
