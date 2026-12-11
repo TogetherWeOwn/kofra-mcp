@@ -1,6 +1,10 @@
-import { readFileSync } from 'node:fs';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+	deploy,
+	destroyPreview,
 	parseJsonc,
 	releaseConfig,
 	releaseSettings,
@@ -8,7 +12,7 @@ import {
 	routeMatchesHost,
 	smokePublic
 } from '../tools/release/mcp-release.mjs';
-import { checkCanary, readMcpReply } from '../tools/release/smoke-checks.mjs';
+import { checkCanary, readCapped, readMcpReply } from '../tools/release/smoke-checks.mjs';
 import checker, {
 	checkerKey,
 	checkerProof,
@@ -22,16 +26,22 @@ import { call } from './helpers';
 const HOST = 'mcp-staging.kofra.app';
 const TOKEN = 'release-canary-token-0123456789abcdef';
 const WORKSPACE = 'ws_fixture';
-const FUTURE = new Date(Date.now() + 60 * 86_400_000).toISOString();
+const NOW = Date.parse('2026-06-01T00:00:00Z');
+const DAY_MS = 86_400_000;
+const FUTURE = new Date(NOW + 60 * DAY_MS).toISOString();
 const VERSION = '0f6a2b4c-1d3e-4f50-8a9b-0c1d2e3f4a5b';
 let served = VERSION;
 
+beforeEach(() => {
+	vi.setSystemTime(NOW);
+});
+
 afterEach(() => {
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	served = VERSION;
 });
 
-/** The staging API as the canary sees it: a read-only token on an empty fixture. */
 function stagingApi(info: Record<string, unknown>) {
 	const seen: string[] = [];
 	vi.stubGlobal(
@@ -208,7 +218,7 @@ describe('release smoke', () => {
 		for (const [bad, reason] of [
 			[{ ...info, workspace_id: 'ws_member' }, 'another workspace'],
 			[{ ...info, scopes: ['buckets:read', 'usage:read', 'keys:write'] }, 'not read-only'],
-			[{ ...info, expires_at: new Date(Date.now() + 3 * 86_400_000).toISOString() }, 'rotate']
+			[{ ...info, expires_at: new Date(NOW + 13 * DAY_MS).toISOString() }, 'rotate']
 		] as const) {
 			stagingApi(bad);
 			await expect(checkCanary(fixture, bindingFetch)).rejects.toThrow(reason);
@@ -278,7 +288,7 @@ describe('checker lifecycle', () => {
 		const trigger = await checkerTrigger(await checkerKey(secret));
 		const settings = {
 			CHECKER_KEY: secret,
-			CHECKER_EXPIRES_AT: Date.now() + 60_000,
+			CHECKER_EXPIRES_AT: NOW + 60_000,
 			RELEASE_WORKER: { fetch }
 		};
 		const makeRequest = (value: string) =>
@@ -288,6 +298,59 @@ describe('checker lifecycle', () => {
 			(await checker.fetch(makeRequest(trigger), { ...settings, CHECKER_EXPIRES_AT: 0 })).status
 		).toBe(404);
 		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it('tells the trigger only the status of a failed canary', async () => {
+		const secret = btoa('x'.repeat(32));
+		const trigger = await checkerTrigger(await checkerKey(secret));
+		const response = await checker.fetch(
+			new Request(triggerUrl, { method: 'POST', headers: { [TRIGGER_HEADER]: trigger } }),
+			{
+				CHECKER_KEY: secret,
+				CHECKER_EXPIRES_AT: NOW + 60_000,
+				MCP_CANARY_TOKEN: TOKEN,
+				MCP_CANARY_WORKSPACE: WORKSPACE,
+				RELEASE_VERSION: VERSION,
+				RELEASE_WORKER: {
+					fetch: async () => {
+						throw new Error(`upstream refused ${TOKEN}`);
+					}
+				}
+			}
+		);
+		expect(response.status).toBe(500);
+		expect([...response.headers]).toEqual([['cache-control', 'no-store']]);
+		expect(await response.text()).toBe('');
+	});
+
+	it('records the checker name before its upload starts', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'kofra-mcp-checker-'));
+		const output = join(dir, 'output');
+		const recorded: string[] = [];
+		const api = vi.fn(async (path: string, init?: { method?: string }) => {
+			if (path.endsWith('/workers/subdomain')) return { subdomain: 'fixture' };
+			if (init?.method === 'PUT') {
+				recorded.push(readFileSync(output, 'utf8'));
+				throw new Error('upload interrupted');
+			}
+			return null;
+		});
+		try {
+			await expect(
+				runChecker({
+					...fixture,
+					account,
+					name,
+					api,
+					worker: 'release-target',
+					compatibility_date: '2026-11-19',
+					output
+				})
+			).rejects.toThrow('upload interrupted');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+		expect(recorded).toEqual([`checker=${name}\n`]);
 	});
 
 	it.each([
@@ -354,7 +417,8 @@ describe('checker lifecycle', () => {
 			api,
 			worker: 'release-target',
 			compatibility_date: '2026-11-19',
-			fetch: fetchTrigger as typeof fetch
+			fetch: fetchTrigger as typeof fetch,
+			waitMs: 0
 		});
 		if (expectedError) await expect(result).rejects.toThrow(expectedError);
 		else await expect(result).resolves.toBeUndefined();
@@ -389,6 +453,73 @@ describe('route guard', () => {
 			expect(routeMatchesHost(pattern, 'mcp.kofra.app')).toBe(false);
 		}
 	});
+
+	it('fails the deploy when a route on the hostname appears during it', async () => {
+		const bundle = mkdtempSync(join(tmpdir(), 'kofra-mcp-bundle-'));
+		writeFileSync(join(bundle, 'index.js'), '');
+		writeFileSync(join(bundle, `${'a'.repeat(40)}-content.json`), '');
+		const routes: { pattern: string }[] = [];
+		let domains: unknown[] = [];
+		const cloudflare = (url: string, init: RequestInit) => {
+			const path = new URL(url).pathname;
+			if (path.endsWith('/workers/routes')) return routes;
+			if (path.endsWith('/zones')) return [{ id: 'zone' }];
+			if (path.endsWith('/dns_records')) return [];
+			if (path.endsWith('/deployments'))
+				return { deployments: [{ versions: [{ version_id: VERSION, percentage: 100 }] }] };
+			if (path.endsWith('/subdomain')) return { enabled: false, previews_enabled: false };
+			if (init.method === 'PUT') domains = [JSON.parse(String(init.body))];
+			return domains;
+		};
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init: RequestInit) =>
+				Response.json({ success: true, result: cloudflare(url, init) })
+			)
+		);
+		const wrangler = () => {
+			routes.push({ pattern: 'mcp.kofra.app/*' });
+			return VERSION;
+		};
+		const env = {
+			TARGET: 'production',
+			MCP_HOST: 'mcp.kofra.app',
+			CLOUDFLARE_ACCOUNT_ID: '0'.repeat(32),
+			CLOUDFLARE_API_TOKEN: 'cloudflare-token'
+		};
+		try {
+			await expect(deploy(env, { bundle, wrangler })).rejects.toThrow(
+				'A Workers Route matches the release hostname'
+			);
+		} finally {
+			rmSync(bundle, { recursive: true, force: true });
+		}
+	});
+});
+
+describe('preview teardown', () => {
+	it('deletes only the preview Worker and counts one already gone as removed', async () => {
+		const account = '0'.repeat(32);
+		const cloudflare = vi.fn(async (_url: string, _init: RequestInit) =>
+			Response.json({ success: false, errors: [{ code: 10007 }] }, { status: 404 })
+		);
+		vi.stubGlobal('fetch', cloudflare);
+		const env = {
+			TARGET: 'production',
+			MCP_HOST: 'mcp.kofra.app',
+			STAGE: 'pr-9',
+			CLOUDFLARE_ACCOUNT_ID: account,
+			CLOUDFLARE_API_TOKEN: 'cloudflare-token'
+		};
+		await expect(destroyPreview(env)).resolves.toBeUndefined();
+		expect(cloudflare.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
+			`DELETE https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/ts-kofra-mcp-pr9?force=true`
+		]);
+		cloudflare.mockImplementation(async () =>
+			Response.json({ success: false, errors: [{ code: 10000 }] }, { status: 403 })
+		);
+		await expect(destroyPreview(env)).rejects.toThrow('HTTP 403');
+	});
 });
 
 describe('MCP reply reader', () => {
@@ -397,7 +528,6 @@ describe('MCP reply reader', () => {
 			new ReadableStream({
 				start(controller) {
 					for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
-					// Left open: the reader must stop at the matching reply.
 				}
 			}),
 			{ headers: { 'Content-Type': 'text/event-stream' } }
@@ -432,6 +562,12 @@ describe('MCP reply reader', () => {
 			headers: { 'Content-Type': 'text/event-stream' }
 		});
 		expect(await readMcpReply(closed, 5)).toBeNull();
+	});
+
+	it('refuses an answer over the size limit by its declared or read length', async () => {
+		const declared = new Response('{}', { headers: { 'Content-Length': '1000001' } });
+		await expect(readCapped(declared)).rejects.toThrow('size limit');
+		await expect(readCapped(new Response('x'.repeat(1_000_001)))).rejects.toThrow('size limit');
 	});
 
 	it('caps SSE answers by bytes, not characters', async () => {

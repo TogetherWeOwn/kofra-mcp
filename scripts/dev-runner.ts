@@ -1,6 +1,3 @@
-// Starts `wrangler dev` (the local Workers runtime) on a port unique to this worktree,
-// so parallel checkouts never collide.
-// @effect-diagnostics nodeBuiltinImport:off - standalone Node tooling.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 

@@ -1,4 +1,4 @@
-import { defineConfig, type CodeRabbitContext } from "@coderabbitai/config";
+import { defineConfig, type CodeRabbitConfig, type CodeRabbitContext } from "@coderabbitai/config";
 
 const UNGATED_AUTHORS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const isGated = ({ pr }: CodeRabbitContext) => !UNGATED_AUTHORS.has(pr?.authorAssociation ?? "");
@@ -18,7 +18,7 @@ const DOC_RULES = [
   },
 ] as const;
 
-export default defineConfig((ctx) => ({
+export default defineConfig((ctx): CodeRabbitConfig => ({
   reviews: {
     high_level_summary: false,
     review_status: false,
@@ -33,7 +33,7 @@ export default defineConfig((ctx) => ({
     },
     path_filters: [],
     path_instructions: DOC_RULES.map((rule) => ({
-      path: "path" in rule ? rule.path : rule.applyTo,
+      path: rule.applyTo,
       instructions: rule.instructions,
     })),
   },

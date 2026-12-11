@@ -57,7 +57,8 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 				connect(era),
 				connect(era, AUTH),
 				connect(era, `${AUTH}, Bearer ${OTHER_TOKEN}`),
-				connectHttp(era, undefined, AUTH)
+				connectHttp(era, undefined, AUTH),
+				connect(era, `Bearer ${OTHER_TOKEN}`)
 			]);
 			try {
 				for (const client of [clients[0], clients[2], clients[3]]) {
@@ -97,6 +98,7 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 				expect(quickstart).toContain('Call `usage_get` with the UTC dates');
 				expect(quickstart).toContain('Kofra keeps daily usage rows for 400 days');
 				const { tools } = await clients[1].listTools();
+				expect((await clients[4].listTools()).tools).toEqual(tools);
 				expect(tools.map((tool) => tool.name)).toEqual([
 					'docs_search',
 					'docs_read',
@@ -246,7 +248,6 @@ describe('management tool execution', () => {
 			expect(readOnly).toContain(
 				'(often a payment); writes work again as soon as the account is active. If the reason is a payment, anyone who can manage billing, or a workspace Owner, can settle it in Billing at https://console.kofra.app/billing. For plans and billing steps, call docs_read with slug storage-plans.'
 			);
-			// The billing step comes before the request ID suffix.
 			expect(readOnly.endsWith(`slug storage-plans. Kofra request ID: ${ID}.`)).toBe(true);
 			expect(readOnly).not.toContain(TOKEN);
 			const limit = await create();
@@ -298,6 +299,23 @@ describe('management tool execution', () => {
 			expect(request?.cache).toBe('no-store');
 		} finally {
 			await Promise.all([allowed.close(), denied.close()]);
+		}
+	});
+
+	it('refuses a response that echoes the caller token in a field it would return', async () => {
+		upstream(() =>
+			Response.json({
+				data: [{ id: KEY, name: TOKEN, grants: [], created_at: DATE, last_used_at: null }],
+				next_cursor: null
+			})
+		);
+		const client = await connect('modern', AUTH);
+		try {
+			const listed = await client.callTool({ name: 'keys_list', arguments: {} });
+			expect(listed.isError).toBe(true);
+			expect(JSON.stringify(listed)).not.toContain(TOKEN);
+		} finally {
+			await client.close();
 		}
 	});
 
@@ -543,7 +561,25 @@ describe('management tool execution', () => {
 	);
 
 	it('never caches MCP responses over HTTP', async () => {
-		const response = await call('/mcp', { headers: { Authorization: AUTH } });
+		const response = await call('/mcp', {
+			method: 'POST',
+			headers: {
+				Authorization: AUTH,
+				'Content-Type': 'application/json',
+				Accept: 'application/json, text/event-stream'
+			},
+			body: JSON.stringify({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'initialize',
+				params: {
+					protocolVersion: '2025-06-18',
+					capabilities: {},
+					clientInfo: { name: 'raw', version: '0' }
+				}
+			})
+		});
+		expect(response.status).toBe(200);
 		expect(response.headers.get('Cache-Control')).toBe('no-store');
 		expect(response.headers.get('Vary')).toContain('Authorization');
 		await response.body?.cancel();
@@ -596,7 +632,6 @@ describe('deployment API origin', () => {
 			{ KOFRA_API_ORIGIN: 'https://example.com' }
 		);
 		expect(response.status).toBe(503);
-		// An allowed browser origin can read the refusal.
 		expect(response.headers.get('Access-Control-Allow-Origin')).toBe('https://console.kofra.app');
 		await response.body?.cancel();
 		expect(requests).toEqual([]);

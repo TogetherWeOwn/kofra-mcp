@@ -4,8 +4,6 @@ const Module = require("node:module");
 const path = require("node:path");
 const test = require("node:test");
 
-// The scheme is fixed per repository, but both are tested here, so switching a repository's
-// scheme never ships untested code. Each load gets its own copy of the module.
 const SOURCE = path.join(__dirname, "resolve-release.cjs");
 function load(scheme, style = "semver") {
   const text = fs
@@ -23,7 +21,7 @@ function load(scheme, style = "semver") {
 const P = "";
 const sha = "0123456789abcdef0123";
 
-test("this repository uses the scheme it was rendered with", () => {
+test("this repository keeps the semver scheme its existing tags use", () => {
   assert.equal(require("./resolve-release.cjs").VERSION_SCHEME, "semver");
 });
 

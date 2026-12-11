@@ -1,9 +1,5 @@
 import type { StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 
-/**
- * Stateless HTTP creates a fresh MCP server for each request. Reuse the JSON
- * Schema for each fixed tool schema while leaving validation with Zod.
- */
 export function cacheToolSchema<Input, Output>(schema: StandardSchemaWithJSON<Input, Output>) {
 	const standard = schema['~standard'];
 	const cacheConversion = (convert: typeof standard.jsonSchema.input) => {

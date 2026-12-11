@@ -57,7 +57,6 @@ export default {
 			);
 			return reply(204, { [PROOF_HEADER]: await checkerProof(key, env.RELEASE_VERSION) });
 		} catch {
-			// The trigger receives only a status and never receives upstream data or errors.
 			return reply(500);
 		}
 	}

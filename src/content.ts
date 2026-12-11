@@ -1,6 +1,3 @@
-// The documentation bundle, built by tools/generate.mjs from content/ and
-// compiled into the Worker. Nothing is fetched at run time. It is imported as
-// text in the Worker and as native JSON in the local stdio process.
 import raw from '../generated/content.json' with { type: 'json' };
 
 export interface Page {
@@ -24,7 +21,6 @@ export interface ErrorEntry {
 export interface SearchIndex {
 	avgLength: number;
 	lengths: number[];
-	/** term -> [page index, weighted term frequency][] */
 	postings: Record<string, [number, number][]>;
 }
 

@@ -12,16 +12,9 @@ import { createServer } from './server';
 const DOCS_ROUTE = '/docs';
 const MANAGEMENT_ROUTE = '/mcp';
 
-/** Header value that keeps every response out of search indexes. */
 export const ROBOTS_HEADER_VALUE = 'noindex';
 
-/**
- * Browser origins allowed to call the MCP endpoint, compared as whole
- * origins (scheme, host and port), so plain http or another port on an
- * allow-listed host is refused. Requests without an Origin (non-browser MCP
- * clients) are always allowed.
- */
-export const ALLOWED_ORIGINS: ReadonlySet<string> = new Set([
+const ALLOWED_ORIGINS: ReadonlySet<string> = new Set([
 	'https://kofra.app',
 	'https://www.kofra.app',
 	'https://console.kofra.app',
@@ -30,11 +23,6 @@ export const ALLOWED_ORIGINS: ReadonlySet<string> = new Set([
 
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-/**
- * Local origins (any scheme of http/https and any port) are accepted only
- * when the server itself is reached on a local host, so browser-based MCP
- * inspectors work in development while a deployed Worker refuses them.
- */
 function isLocalOrigin(origin: URL): boolean {
 	return (
 		(origin.protocol === 'http:' || origin.protocol === 'https:') &&
@@ -42,8 +30,7 @@ function isLocalOrigin(origin: URL): boolean {
 	);
 }
 
-/** The accepted Origin, null when there is none, or false when it is refused. */
-export function acceptedOrigin(request: Request, url: URL): string | null | false {
+function acceptedOrigin(request: Request, url: URL): string | null | false {
 	const raw = request.headers.get('Origin');
 	if (raw === null) return null;
 	if (ALLOWED_ORIGINS.has(raw)) return raw;
@@ -53,7 +40,6 @@ export function acceptedOrigin(request: Request, url: URL): string | null | fals
 	} catch {
 		return false;
 	}
-	// Only a serialised origin is accepted: no path, credentials or trailing dot tricks.
 	if (origin.origin !== raw) return false;
 	if (isLocalOrigin(origin) && LOCAL_HOSTNAMES.has(url.hostname)) return raw;
 	return false;
@@ -87,7 +73,6 @@ const PUBLIC_CACHE = 'public, max-age=3600';
 const NO_STORE = 'no-store';
 const NOT_FOUND = 'Not found\n';
 
-/** Only a successful static answer may be cached; anything else is no-store. */
 function text(body: string | null, type: string, status = 200, extra: HeadersInit = {}): Response {
 	return new Response(body, {
 		status,
@@ -102,7 +87,6 @@ function text(body: string | null, type: string, status = 200, extra: HeadersIni
 
 const notFound = () => text(NOT_FOUND, 'text/plain', 404);
 
-/** Discovery files name the production origin; a preview serves its own. */
 function rebase(body: string, origin: string): string {
 	return origin === content.publicBase ? body : body.replaceAll(content.publicBase, origin);
 }
@@ -149,7 +133,6 @@ function staticRoute(method: string, url: URL): Response | undefined {
 
 type RouteReply = {
 	response: Response;
-	// Undefined for static responses and rejected origins, null for non-browser MCP callers.
 	mcpOrigin?: string | null;
 };
 
@@ -168,7 +151,6 @@ async function route(
 		let mcp = docsMcp;
 		if (url.pathname === MANAGEMENT_ROUTE) {
 			const api = apiOrigin(env);
-			// A deployment naming an unknown API origin serves no workspace tools.
 			if (!api)
 				return {
 					response: text('Service unavailable\n', 'text/plain', 503),
@@ -195,10 +177,8 @@ async function route(
 	return { response: staticRoute(request.method, url) ?? notFound() };
 }
 
-/** Names the deployed Worker version, so a release smoke can tell it is testing the new one. */
-export const VERSION_HEADER = 'Kofra-MCP-Version';
+const VERSION_HEADER = 'Kofra-MCP-Version';
 
-/** The version ID from a version_metadata binding named CF_VERSION_METADATA, if any. */
 function versionId(env: unknown): string | undefined {
 	const id =
 		typeof env === 'object' && env !== null
@@ -234,7 +214,6 @@ function finalizeResponse(
 	return result;
 }
 
-/** The Worker's fetch handler; src/index.ts exports it as the default. */
 export const handler = {
 	async fetch(request, env, ctx): Promise<Response> {
 		const url = new URL(request.url);

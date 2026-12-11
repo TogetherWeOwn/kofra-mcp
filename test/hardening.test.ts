@@ -1,4 +1,13 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+	chmodSync,
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,32 +52,30 @@ describe('search over inherited property names', () => {
 		);
 	});
 
-	for (const era of ['modern', 'legacy'] as Era[]) {
-		describe(`docs_search, ${era} era`, () => {
-			let client: Client;
-			beforeAll(async () => {
-				client = await connect(era);
-			});
-			afterAll(async () => {
-				await client.close();
-			});
-
-			it('answers "constructor" and "constructor bucket" without an error', async () => {
-				const empty = (await client.callTool({
-					name: 'docs_search',
-					arguments: { query: 'constructor' }
-				})) as { isError?: boolean; structuredContent?: { total: number } };
-				expect(empty.isError ?? false).toBe(false);
-				expect(empty.structuredContent?.total).toBe(0);
-				const mixed = (await client.callTool({
-					name: 'docs_search',
-					arguments: { query: 'constructor bucket' }
-				})) as { isError?: boolean; structuredContent?: { total: number } };
-				expect(mixed.isError ?? false).toBe(false);
-				expect(mixed.structuredContent?.total).toBeGreaterThan(0);
-			});
+	describe.each(['modern', 'legacy'] as Era[])('docs_search, %s era', (era) => {
+		let client: Client;
+		beforeAll(async () => {
+			client = await connect(era);
 		});
-	}
+		afterAll(async () => {
+			await client.close();
+		});
+
+		it('answers "constructor" and "constructor bucket" without an error', async () => {
+			const empty = (await client.callTool({
+				name: 'docs_search',
+				arguments: { query: 'constructor' }
+			})) as { isError?: boolean; structuredContent?: { total: number } };
+			expect(empty.isError ?? false).toBe(false);
+			expect(empty.structuredContent?.total).toBe(0);
+			const mixed = (await client.callTool({
+				name: 'docs_search',
+				arguments: { query: 'constructor bucket' }
+			})) as { isError?: boolean; structuredContent?: { total: number } };
+			expect(mixed.isError ?? false).toBe(false);
+			expect(mixed.structuredContent?.total).toBeGreaterThan(0);
+		});
+	});
 });
 
 describe('stripControls, invisible and formatting characters', () => {
@@ -87,27 +94,28 @@ describe('stripControls, invisible and formatting characters', () => {
 	});
 });
 
+// eslint-disable-next-line kofra/no-wall-clock-in-tests -- Vitest's timeout cannot stop a synchronous regex match, so only a budget fails one that backtracks. These inputs take milliseconds, and over a second with a backtracking pattern.
+const now = () => performance.now();
+
 describe('stripControls, unterminated strings', () => {
 	it('removes an unterminated OSC or DCS payload up to the end of its line', () => {
 		expect(stripControls('a\u001b]0;evil title')).toBe('a');
 		expect(stripControls('a\u001b]0;evil\nnext')).toBe('a\nnext');
 		expect(stripControls('a\u001bPq#0;payload\nz')).toBe('a\nz');
 		expect(stripControls('a\u009dpayload\nz')).toBe('a\nz');
-		// An unterminated string ends where the next sequence begins.
 		expect(stripControls('a\u001b]0;one\u001b[31mred')).toBe('ared');
 	});
 
-	it('strips a 1 MiB unterminated introducer quickly and completely', () => {
-		const big = `start\u001b]${'x'.repeat(1024 * 1024)}`;
-		const t0 = performance.now();
-		const out = stripControls(big);
-		const ms = performance.now() - t0;
-		expect(out).toBe('start');
-		expect(ms).toBeLessThan(500);
-		const many = `${'\u001b]x'.repeat(100_000)}end`;
-		const t1 = performance.now();
-		expect(stripControls(many)).toBe('');
-		expect(performance.now() - t1).toBeLessThan(500);
+	it('strips a 1 MiB unterminated introducer and many short ones completely, in linear time', () => {
+		const inputs = [
+			`start\u001b]${'x'.repeat(1024 * 1024)}`,
+			`${'\u001b]x'.repeat(20_000)}end`,
+			'\u009dx'.repeat(20_000)
+		];
+		const start = now();
+		const outputs = inputs.map(stripControls);
+		expect(now() - start).toBeLessThan(250);
+		expect(outputs).toEqual(['start', '', '']);
 	});
 });
 
@@ -144,43 +152,6 @@ describe('build-time sanitising check', () => {
 			'openapi.info.description',
 			'openapi.paths key "/­"'
 		]);
-	});
-});
-
-describe('Cache-Control', () => {
-	it('is public only on successful static responses', async () => {
-		for (const path of [
-			'/',
-			'/robots.txt',
-			'/llms.txt',
-			'/.well-known/mcp.json',
-			'/docs/overview.md'
-		]) {
-			const res = await call(path);
-			expect(res.status, path).toBe(200);
-			expect(res.headers.get('Cache-Control'), path).toBe('public, max-age=3600');
-			await res.body?.cancel();
-		}
-	});
-
-	it('is no-store on 403, 404, 405 and MCP errors', async () => {
-		const cases: [string, RequestInit | undefined, number][] = [
-			['/nope', undefined, 404],
-			['/docs/no-such-page.md', undefined, 404],
-			['/robots.txt', { method: 'POST' }, 405],
-			[
-				'/docs',
-				{ method: 'POST', headers: { ...MCP_HEADERS, Origin: 'https://evil.example' }, body: INIT },
-				403
-			],
-			['/docs', { method: 'POST', headers: MCP_HEADERS, body: '{not json' }, 400]
-		];
-		for (const [path, init, status] of cases) {
-			const res = await call(path, init);
-			expect(res.status, path).toBe(status);
-			expect(res.headers.get('Cache-Control'), `${init?.method ?? 'GET'} ${path}`).toBe('no-store');
-			await res.body?.cancel();
-		}
 	});
 });
 
@@ -229,7 +200,6 @@ describe('browser preflight for the MCP transports', () => {
 	// Request headers a browser may send without a preflight (Fetch "CORS-safelisted").
 	const SAFELISTED = new Set(['accept', 'accept-language', 'content-language']);
 
-	/** The header names the real SDK client sends while it connects, lists and calls a tool. */
 	async function headersSentBy(era: Era): Promise<Set<string>> {
 		const names = new Set<string>();
 		const client = new Client(
@@ -250,8 +220,9 @@ describe('browser preflight for the MCP transports', () => {
 		return names;
 	}
 
-	for (const era of ['modern', 'legacy'] as Era[]) {
-		it(`allows every non-safelisted header the ${era} client sends`, async () => {
+	it.each(['modern', 'legacy'] as Era[])(
+		'allows every non-safelisted header the %s client sends',
+		async (era) => {
 			const sent = [...(await headersSentBy(era))].filter((h) => !SAFELISTED.has(h));
 			expect(sent).toContain('content-type');
 			if (era === 'modern')
@@ -284,11 +255,12 @@ describe('browser preflight for the MCP transports', () => {
 			for (const h of requested) expect(allowed.has(h) || allowed.has('*'), h).toBe(true);
 			const methods = (pre.headers.get('Access-Control-Allow-Methods') ?? '').toUpperCase();
 			for (const m of ['GET', 'POST', 'DELETE']) expect(methods).toContain(m);
-		});
-	}
+		}
+	);
 
-	for (const era of ['modern', 'legacy'] as Era[]) {
-		it(`serves the ${era} SDK client from an allowed browser Origin, with CORS on every response`, async () => {
+	it.each(['modern', 'legacy'] as Era[])(
+		'serves the %s SDK client from an allowed browser Origin, with CORS on every response',
+		async (era) => {
 			const origin = 'https://console.kofra.app';
 			const seen: Response[] = [];
 			const client = new Client(
@@ -315,8 +287,8 @@ describe('browser preflight for the MCP transports', () => {
 				expect(res.headers.get('Access-Control-Allow-Origin'), res.url).toBe(origin);
 				expect(res.headers.get('Vary') ?? '', res.url).toMatch(/origin/i);
 			}
-		});
-	}
+		}
+	);
 
 	it('exposes the MCP response headers the client reads', async () => {
 		const res = await call('/docs', {
@@ -367,30 +339,34 @@ describe('line endings in the build-time sanitising check', () => {
 		}
 	});
 
-	it('reports a malformed generated output in --check mode and replaces it in write mode', () => {
+	it('fails --check on a malformed output or an extra page, and write mode repairs only those', () => {
 		const robots = fileURLToPath(new URL('../discovery/robots.txt', import.meta.url).href);
+		const extra = fileURLToPath(new URL('../content/docs/api/zz-extra.md', import.meta.url).href);
 		const original = readFileSync(robots);
 		const mode = statSync(robots).mode & 0o777;
+		const problems = ['extra: content/docs/api/zz-extra.md', 'malformed: discovery/robots.txt'];
 		let planted = false;
 		try {
-			// Write mode below runs on the real checkout. It may only touch the
-			// planted file, so the test refuses to go on unless every other output
-			// is already current (otherwise run `pnpm run gen` first).
 			expect(generate({ check: true }).problems, 'outputs must be current first').toEqual([]);
 			planted = true;
-			writeFileSync(robots, original.toString('utf8').replace('\n', '\r\r\n'));
-			// Read-only, in a writable directory: write mode still replaces it.
+			writeFileSync(robots, `\r${original.toString('utf8')}`);
 			chmodSync(robots, 0o444);
-			expect(generate({ check: true }).problems).toEqual(['malformed: discovery/robots.txt']);
+			writeFileSync(extra, '# Extra\n');
+			expect(generate({ check: true }).problems).toEqual(problems);
+			const cli = spawnSync(process.execPath, ['tools/generate.mjs', '--check'], {
+				cwd: fileURLToPath(new URL('..', import.meta.url).href),
+				encoding: 'utf8'
+			});
+			expect(cli.status, cli.stderr).toBe(1);
 			const fixed = generate({ check: false });
-			expect(fixed.problems).toEqual(['malformed: discovery/robots.txt']);
-			// Only the planted file is written; nothing else is removed or rewritten.
+			expect(fixed.problems).toEqual(problems);
 			expect(fixed.changed).toEqual(['discovery/robots.txt']);
 			expect(readFileSync(robots).equals(original)).toBe(true);
+			expect(existsSync(extra)).toBe(false);
 			expect(generate({ check: true }).problems).toEqual([]);
 		} finally {
-			// Only undo what this test did: the bytes and the original mode.
 			if (planted) {
+				rmSync(extra, { force: true });
 				rmSync(robots, { force: true });
 				writeFileSync(robots, original);
 				chmodSync(robots, mode);

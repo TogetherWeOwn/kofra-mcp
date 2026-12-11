@@ -28,7 +28,6 @@ describe('capUtf8', () => {
 	});
 
 	it('cuts at the byte limit without splitting a character', () => {
-		// "é" is 2 bytes, "日" is 3 bytes.
 		expect(capUtf8('aé', 2)).toEqual({ text: 'a', truncated: true });
 		expect(capUtf8('a日b', 3)).toEqual({ text: 'a', truncated: true });
 		expect(capUtf8('a日b', 4)).toEqual({ text: 'a日', truncated: true });

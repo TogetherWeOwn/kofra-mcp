@@ -74,9 +74,7 @@ export async function withRequestTelemetry(
 	const method = methods.has(request.method) ? request.method : 'OTHER';
 	try {
 		scrubIngressSpan(ctx.tracing?.getActiveSpan(), requestId, method, route);
-	} catch {
-		// A runtime telemetry error must not throw an HTTP exception with ingress metadata.
-	}
+	} catch {}
 	const response = await respond(requestId);
 	try {
 		const record = ctx.exports?.RequestLog;

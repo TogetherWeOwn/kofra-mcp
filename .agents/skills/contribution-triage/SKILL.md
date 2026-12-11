@@ -91,12 +91,10 @@ scope and behavioral claims; leave the full correctness, security, and performan
   or unnecessary cleanup by their causal relationship, not by file count, issue count, or adjacency.
 - Under [verification](../../../CONTRIBUTING.md#verification), compare the claimed checks and observed
   results with the changed behavior. Inspect supplied artifacts for what they actually demonstrate.
-  Identify the exact gap if evidence is missing or inadequate. Require UI screenshots or recordings only
-  as the guide requires them. Do not demand unrelated evidence or repo-wide tests. An unavailable local
-  platform does not defeat adequate contributor evidence. Do not infer fabrication or AI authorship
-  from writing style, suspicion, or a check you cannot reproduce.
-- Under [models](../../../CONTRIBUTING.md#models), use only the model and harness the PR names,
-  usually in its closing attribution line.
+  Identify the exact gap if evidence is missing or inadequate. Do not demand unrelated evidence or
+  repo-wide tests. An unavailable local platform does not defeat adequate contributor evidence. Do
+  not infer fabrication or AI authorship from writing style, suspicion, or a check you cannot
+  reproduce.
 
 Bans in the guide are a maintainer decision. Report suspected spam to maintainers; do not ban or
 threaten a ban.

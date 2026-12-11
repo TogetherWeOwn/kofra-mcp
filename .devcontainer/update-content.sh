@@ -12,5 +12,4 @@ for dir in "$HOME/.cache" "$HOME/.cache/pnpm" node_modules; do
 done
 
 CI=true vp i
-# worker-configuration.d.ts is generated, not committed; the typecheck needs it.
 vp exec wrangler types

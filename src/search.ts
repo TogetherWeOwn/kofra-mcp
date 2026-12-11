@@ -2,20 +2,11 @@ import { content, type Page } from './content';
 import { stripControls } from './sanitize';
 import { tokenize } from './tokenize';
 
-// BM25 parameters (the usual defaults).
 const K1 = 1.2;
 const B = 0.75;
 const SNIPPET_CHARS = 240;
-// BM25 saturates term frequency, so the build-time title weight alone lets a
-// short overview page that mentions every operation outrank the page whose
-// title is the query. Each query term in a page's title adds this many times
-// its idf on top.
 const TITLE_BOOST = 1;
 
-// People ask about money in words the pricing and billing guide never uses
-// ("free", "invoice", "fees"). A query that matches no page and holds one of
-// these words is searched again with the guide's own vocabulary. Adding the
-// aliases to a query that already matches would let them outrank its pages.
 const COMMERCIAL_WORDS: ReadonlySet<string> = new Set([
 	'card',
 	'charge',
@@ -49,8 +40,6 @@ function scoreTerms(terms: ReadonlySet<string>): Map<number, number> {
 	const n = pages.length;
 	const scores = new Map<number, number>();
 	for (const term of terms) {
-		// Own properties only: a query word such as "constructor" must not
-		// resolve to something inherited from Object.prototype.
 		if (!Object.hasOwn(index.postings, term)) continue;
 		const postings = index.postings[term];
 		if (!Array.isArray(postings)) continue;
@@ -65,10 +54,6 @@ function scoreTerms(terms: ReadonlySet<string>): Map<number, number> {
 	return scores;
 }
 
-/**
- * Ranks pages for a free-text query with BM25 over the build-time index.
- * Ties break on slug, so the order is deterministic.
- */
 export function search(query: string, limit: number): { hits: SearchHit[]; total: number } {
 	let terms: ReadonlySet<string> = new Set(tokenize(query));
 	let scores = scoreTerms(terms);
@@ -102,8 +87,6 @@ interface SnippetLine {
 	inFence: boolean;
 }
 
-// Build each page's lookup on its first appearance in search results. The
-// bundled content bounds both the number of pages and the terms per page.
 const snippetIndex = new WeakMap<Page, ReadonlyMap<string, SnippetLine>>();
 
 function indexSnippetLines(page: Page): ReadonlyMap<string, SnippetLine> {
@@ -127,7 +110,6 @@ function indexSnippetLines(page: Page): ReadonlyMap<string, SnippetLine> {
 	return firstByTerm;
 }
 
-/** The first body line that contains a query term, as plain one-line text. */
 function snippet(page: Page, terms: ReadonlySet<string>): string {
 	const firstByTerm = snippetIndex.get(page) ?? indexSnippetLines(page);
 	let first: SnippetLine | undefined;

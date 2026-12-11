@@ -7,7 +7,6 @@ const CONTENT_ID = '\0kofra-content-text';
 export default defineConfig({
 	plugins: [
 		{
-			// Mirror wrangler's Text rule: generated/content.json is imported as a string.
 			name: 'kofra-content-as-text',
 			enforce: 'pre',
 			resolveId(source) {

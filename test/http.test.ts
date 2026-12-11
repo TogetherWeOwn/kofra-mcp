@@ -18,6 +18,33 @@ const MCP_HEADERS = {
 	Accept: 'application/json, text/event-stream'
 };
 
+// Attributes the Workers runtime records on the ingress span from the request.
+const INGRESS_ATTRIBUTES = [
+	'url.query',
+	'server.address',
+	'http.request.header.accept',
+	'http.request.header.accept-encoding',
+	'http.request.header.accept-language',
+	'http.request.header.content-length',
+	'http.request.header.content-type',
+	'user_agent.original',
+	'user_agent.os.name',
+	'user_agent.os.version',
+	'user_agent.browser.name',
+	'user_agent.browser.major_version',
+	'user_agent.browser.version',
+	'user_agent.engine.name',
+	'user_agent.engine.version',
+	'user_agent.device.type',
+	'user_agent.device.vendor',
+	'user_agent.device.model',
+	'geo.timezone',
+	'geo.continent.code',
+	'geo.country.code',
+	'geo.locality.name',
+	'geo.locality.region'
+];
+
 describe('HTTP routes', () => {
 	it('keeps global headers and route-specific caching and CORS on the same response', async () => {
 		const origin = 'https://kofra.app';
@@ -104,16 +131,16 @@ describe('HTTP routes', () => {
 			route: 'public',
 			status: 404
 		});
-		expect(putSpanFields).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({
-				'kofra.request_id': requestId,
-				'http.request.method': 'OTHER',
-				'url.path': '/',
-				'url.query': '',
-				'user_agent.original': ''
-			})
-		);
-		expect(JSON.stringify(putSpanFields.mock.calls)).not.toContain('private-marker');
+		const fields = Object.assign({}, ...putSpanFields.mock.calls.map(([attributes]) => attributes));
+		expect(fields).toMatchObject({
+			'kofra.request_id': requestId,
+			'http.request.method': 'OTHER',
+			'url.full': 'https://redacted.example.invalid/',
+			'url.path': '/',
+			'cloudflare.asn': 0
+		});
+		for (const key of INGRESS_ATTRIBUTES) expect(fields, key).toHaveProperty([key], '');
+		expect(JSON.stringify(fields)).not.toContain('private-marker');
 	});
 
 	it('refuses authenticated workspace calls when the private transport is missing', async () => {
@@ -186,7 +213,6 @@ describe('HTTP routes', () => {
 			);
 			await res.body?.cancel();
 		}
-		// The list above covers successes, client errors and refusals.
 		expect([...statuses].filter((s) => s >= 400).length).toBeGreaterThanOrEqual(3);
 	});
 
@@ -293,7 +319,10 @@ describe('Origin validation on the MCP endpoint', () => {
 			'https://kofra.app.evil.example',
 			'https://evilkofra.app',
 			'null',
-			'file://'
+			'file://',
+			'http://localhost:6274/',
+			'http://user@localhost:6274',
+			'HTTP://localhost:6274'
 		]) {
 			const res = await post(origin);
 			expect(res.status, origin).toBe(403);

@@ -1,12 +1,9 @@
-// MCP checks shared by the public probes and the disposable canary Worker.
 export const DOCS_TOOLS = ['docs_search', 'docs_read'];
 const CANARY_SCOPES = ['buckets:read', 'usage:read'];
 const DAY_MS = 86_400_000;
-/** Larger smoke answers are refused unread. */
 const MAX_SMOKE_BYTES = 1_000_000;
 const VERSION_HEADER = 'Kofra-MCP-Version';
 export const VERSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-/** A canary token closer than this to expiry fails the release, so it is rotated in time. */
 const CANARY_MIN_LIFETIME_MS = 14 * DAY_MS;
 
 export class ReleaseError extends Error {}
@@ -15,7 +12,6 @@ export function check(condition, message) {
 	if (!condition) throw new ReleaseError(message);
 }
 
-/** Reads at most MAX_SMOKE_BYTES of a response body as text. */
 export async function readCapped(response) {
 	const declared = Number(response.headers.get('Content-Length'));
 	if (declared > MAX_SMOKE_BYTES) {
@@ -93,7 +89,6 @@ export async function readMcpReply(response, id) {
 	}
 }
 
-/** A minimal Streamable HTTP MCP client: one JSON-RPC exchange per POST. */
 export function mcpClient(base, route, fetch, authorization) {
 	let id = 0;
 	let session;
@@ -183,7 +178,6 @@ export function validateFixture(token, workspace) {
 	);
 }
 
-// The URL is only a Request field. Every authenticated exchange uses the service binding.
 const BINDING_ORIGIN = 'https://kofra-mcp.invalid';
 
 export async function checkCanary({ token, workspace, version }, fetchBound) {
@@ -215,7 +209,6 @@ export async function checkCanary({ token, workspace, version }, fetchBound) {
 	const info = JSON.parse(who.text);
 	check(info.workspace_id === workspace, 'The canary token belongs to another workspace');
 	check(sameSet(info.scopes ?? [], CANARY_SCOPES), 'The canary token scope is not read-only');
-	// A bucket-restricted token would see an empty page in a workspace that has buckets.
 	check(info.buckets === null, 'The canary token is restricted to some buckets');
 	const expires = Date.parse(info.expires_at ?? '');
 	check(

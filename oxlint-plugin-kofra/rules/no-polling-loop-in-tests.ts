@@ -8,15 +8,13 @@ const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression", "Fun
 const COUNTER_OPERATORS = new Set(["<", "<=", ">", ">="]);
 const TIMERS = new Set(["setImmediate", "setTimeout"]);
 const MESSAGE =
-  "Polling loop in a test. Spinning on `yieldNow`/`sleep` is scheduler- and load-dependent. Await the `Deferred`, `Queue.take`, `Stream` element, `drain()`, or `expect.poll` that marks the milestone.";
+  "Polling loop in a test. Spinning on `yieldNow`/`sleep` is scheduler- and load-dependent. Await the promise or event that marks the milestone, or use `expect.poll`.";
 
 type LoopNode = ESTree.ForStatement | ESTree.WhileStatement | ESTree.DoWhileStatement;
 
 const isNode = (value: unknown): value is ESTree.Node =>
   typeof value === "object" && value !== null && "type" in value && typeof value.type === "string";
 
-// Visits `node` and its descendants, skipping nested functions: a wait or exit
-// inside a callback runs on the callback's schedule, not the loop's.
 const someDescendant = (node: unknown, match: (node: ESTree.Node) => boolean): boolean => {
   if (Array.isArray(node)) return node.some((child) => someDescendant(child, match));
   if (!isNode(node)) return false;
@@ -57,7 +55,6 @@ const isTimerReference = (node: unknown): boolean => {
   );
 };
 
-// `Promise.resolve()`, or a `new Promise` whose executor schedules a timer.
 const isTickPromise = (node: unknown): boolean => {
   const expression = unwrapExpression(node);
   if (Option.isNone(expression)) return false;
@@ -127,9 +124,6 @@ const updatesCounter = (node: unknown, name: string): boolean =>
         isIdentifier(unwrapExpression(child.left), name)),
   );
 
-// A bare counter (`i < 3`, `attempt < max`) that the loop itself advances
-// bounds the loop without asking anything about the system under test.
-// `events.length < 1` or a counter nobody increments is a predicate.
 const isCounterTest = (loop: LoopNode): boolean => {
   if (loop.test == null) return false;
   const expression = unwrapExpression(loop.test);
@@ -160,9 +154,6 @@ const isTrueLiteral = (test: ESTree.Expression): boolean => {
   );
 };
 
-// A loop polls when a predicate decides whether it continues: a conditional exit in the body,
-// or a test that is neither `true` nor a counter the loop advances. A fixed-count flush is
-// not polling, so code after the loop is ignored.
 const hasPredicateExit = (loop: LoopNode): boolean =>
   hasConditionalExit(loop.body) ||
   (loop.test != null && !isTrueLiteral(loop.test) && !isCounterTest(loop));

@@ -21,7 +21,7 @@ const MOCK_METHODS = new Set([
 ]);
 
 const MESSAGE =
-  "Wall-clock reading in a test; elapsed-time assertions pass or fail with runner load. Use TestClock/`Clock` under `it.effect`, `vi.setSystemTime`, or a fixed epoch. Benchmarks live behind an env gate.";
+  "Wall-clock reading in a test; elapsed-time assertions pass or fail with runner load. Use `vi.setSystemTime` or a fixed epoch. Benchmarks live behind an env gate.";
 
 const isStringLiteral = (node: unknown) =>
   Option.exists(
@@ -34,7 +34,6 @@ const memberPath = (node: unknown): Option.Option<ReadonlyArray<string>> => {
   if (Option.isNone(expression)) return Option.none();
   if (expression.value.type === "Identifier") return Option.some([expression.value.name]);
   if (expression.value.type !== "MemberExpression") return Option.none();
-  // `Date[now]` with a variable key is unknowable; only a literal key names a member.
   if (expression.value.computed && !isStringLiteral(expression.value.property))
     return Option.none();
   const property = getPropertyName(expression.value.property);
@@ -60,8 +59,6 @@ const isMockingCall = (callee: unknown): boolean => {
   );
 };
 
-// Readings that feed a mock (or live in a vi.mock factory) seed fake time
-// rather than measure the runner, so they stay allowed.
 const isMockArgument = (node: ESTree.Node): boolean => {
   let child: ESTree.Node = node;
   let current = node.parent;

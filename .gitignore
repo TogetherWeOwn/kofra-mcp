@@ -1,37 +1,15 @@
-node_modules
-.bun
-.turbo
-.DS_Store
-*.log
-*.tsbuildinfo
-dist
-.wrangler
-worker-configuration.d.ts
-release-bundle
-.env
-.env.local
-build/
-.logs/
-release/
-release-mock/
-.t3
-.idea/
-# Wrangler local secrets (`wrangler dev` reads them); never commit.
-.dev.vars
-.dev.vars.*
-Thumbs.db
 node_modules/
-.alchemy/
+dist/
+release-bundle/
+.wrangler/
+worker-configuration.d.ts
+*.tsbuildinfo
 *.log
 .env*
-!.env.example
 .dev.vars
 .dev.vars.*
-!.dev.vars.example
-
-# pnpm content-addressable store; never belongs in the repo.
+.t3/
 .pnpm-store/
-
-# The blueprint ignores release/ directories; tools/release/ is the Worker's deploy,
-# smoke and canary code and must stay tracked.
-!tools/release/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,7 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { handler as worker } from '../src/app';
 
-/** The Worker under test, called in-process with a stub execution context. */
 export const BASE = 'http://localhost:8787';
 
 const privateApi = {
@@ -14,7 +13,7 @@ const privateApi = {
 						method: request.method,
 						headers: request.headers,
 						body: request.body ? await request.text() : undefined,
-						redirect: 'manual',
+						redirect: request.redirect,
 						cache: 'no-store',
 						signal: request.signal
 					}),
@@ -54,7 +53,6 @@ export function call(
 
 export type Era = 'modern' | 'legacy';
 
-/** A real SDK client whose HTTP requests go straight to the Worker's fetch. */
 export async function connect(
 	era: Era,
 	bodies?: string[],

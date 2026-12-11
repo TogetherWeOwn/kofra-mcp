@@ -2,7 +2,6 @@
 // runtime query path (src/search.ts). Both sides must split text the same way,
 // so this file is plain, erasable TypeScript that Node runs directly.
 
-/** Words too common to help ranking. Kept short on purpose. */
 const STOPWORDS = new Set([
 	'a',
 	'an',
@@ -32,7 +31,6 @@ const STOPWORDS = new Set([
 	'your'
 ]);
 
-/** Lower-cased word tokens: runs of letters and digits, stopwords removed. */
 export function tokenize(text: string): string[] {
 	const words = text
 		.normalize('NFKC')

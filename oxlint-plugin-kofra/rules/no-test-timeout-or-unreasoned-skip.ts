@@ -4,8 +4,6 @@ import * as Option from "effect/Option";
 import { getPropertyName, unwrapExpression } from "../utils.ts";
 
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
-// Opt-in suites that drive real provider agents through whole turns; minutes are the
-// expected cost there, not a hidden wait.
 const LIVE_TEST_FILE_PATTERN = /\.live\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 const TEST_FUNCTIONS = new Set(["describe", "it", "suite", "test"]);
 const HOOK_FUNCTIONS = new Set(["afterAll", "afterEach", "beforeAll", "beforeEach"]);
@@ -21,8 +19,6 @@ const TIMEOUT_MESSAGE =
 const SKIP_MESSAGE =
   "A skipped test needs a tracking issue in the comment above it: `// quarantine: #1234 <why>`.";
 
-// Walks `it.effect.each(cases)` / `describe.skipIf(x)` / `it.layer(L)` down to the
-// identifier that registers the test.
 const chainRoot = (node: unknown): Option.Option<string> => {
   const expression = unwrapExpression(node);
   if (Option.isNone(expression)) return Option.none();
@@ -123,7 +119,6 @@ export default defineRule({
 
         if (!isTestChain(callee.value)) return;
         const [, second, third] = node.arguments;
-        // `test(name, { timeout }, fn)` is the options-first spelling of the same override.
         if (
           checkTimeouts &&
           (isNumericLiteral(third) ||
@@ -132,8 +127,6 @@ export default defineRule({
         ) {
           context.report({ node, message: TIMEOUT_MESSAGE });
         }
-        // `test(name, { skip: true }, fn)` is the options spelling of `test.skip`. A computed value
-        // such as `{ skip: windowsHost }` is a platform gate, the same as `skipIf`, and stays allowed.
         if (
           hasEnabledOption(second, FOCUS_OR_SKIP_MODIFIERS) ||
           hasEnabledOption(third, FOCUS_OR_SKIP_MODIFIERS)
@@ -151,7 +144,6 @@ export default defineRule({
         if (!Option.exists(getPropertyName(node.property), (n) => FOCUS_OR_SKIP_MODIFIERS.has(n))) {
           return;
         }
-        // `it["skip"](...)` is the same registration; only a dynamic key is unknowable here.
         if (node.computed && !isStringLiteral(node.property)) return;
         if (!isTestChain(node.object)) return;
         reportUnlessQuarantined(node);

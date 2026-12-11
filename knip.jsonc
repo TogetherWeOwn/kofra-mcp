@@ -1,16 +1,12 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  // Exported types are part of our contracts even before they have consumers.
   "rules": { "types": "off", "nsTypes": "off" },
-  // The Worker's code predates knip and exports constants only their own file uses.
-  // Drop those `export` keywords, then delete this option.
   "ignoreExportsUsedInFile": true,
   "workspaces": {
     ".": {
       "entry": [
         // CodeRabbit loads its configuration by filename.
         ".coderabbit.config.ts",
-        // The Node stdio entrypoint, bundled by `build:stdio`.
         "src/stdio.ts!",
         "tools/**/*.mjs",
         "e2e/*.test.mjs",

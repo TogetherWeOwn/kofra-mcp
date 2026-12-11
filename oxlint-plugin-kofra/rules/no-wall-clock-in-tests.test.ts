@@ -30,6 +30,20 @@ describe("kofra/no-wall-clock-in-tests", () => {
   );
 
   rule.invalid(
+    "reports performance.now",
+    `
+      export const start = performance.now();
+    `,
+  );
+
+  rule.invalid(
+    "reports process.hrtime.bigint",
+    `
+      export const start = process.hrtime.bigint();
+    `,
+  );
+
+  rule.invalid(
     "reports new Date() with no arguments",
     `
       export const createdAt = new Date().toISOString();

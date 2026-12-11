@@ -51,7 +51,6 @@ async function openCall(entry: { open(): Promise<ApiCall> }, signal?: AbortSigna
 	signal.addEventListener('abort', abort, { once: true });
 	try {
 		const opening = entry.open().then((call) => {
-			// An RPC stub arriving after cancellation still belongs to this caller.
 			if (signal.aborted) {
 				call[Symbol.dispose]();
 				signal.throwIfAborted();
