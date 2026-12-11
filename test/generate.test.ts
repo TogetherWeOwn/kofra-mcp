@@ -1,3 +1,16 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parsers } from 'prettier/plugins/markdown';
 import { describe, expect, it } from 'vitest';
 import { brokenReferences, operationPage } from '../tools/generate.mjs';
@@ -27,6 +40,7 @@ describe('generated Markdown table cells', () => {
 			},
 			[]
 		);
+		// The Markdown parser needs the dialect, not Prettier's printer settings.
 		const { parse } = parsers.markdown;
 		const tree: MarkdownNode = await parse(page, { parser: 'markdown' } as Parameters<
 			typeof parse
@@ -72,5 +86,90 @@ describe('guide references', () => {
 			'guide.md links to missing.md, which is not a bundled page',
 			'guide.md names `upload_24h.measured`, which is not a field in content/openapi.json'
 		]);
+	});
+});
+
+const read = (path: string) =>
+	JSON.parse(readFileSync(fileURLToPath(new URL(path, import.meta.url).href), 'utf8'));
+
+describe('runnable examples', () => {
+	it('only plans the change in the example of every operation that has a dry run', () => {
+		const doc = read('../content/openapi.json');
+		const errorsByCode = new Map(
+			read('../content/errors.json').errors.map((e: { code: string }) => [e.code, e] as const)
+		);
+		const pages = Object.entries(doc.paths as Record<string, Record<string, unknown>>).flatMap(
+			([path, item]) =>
+				Object.entries(item)
+					.filter(([, op]) => (op as Record<string, unknown>)['x-kofra-dry-run'])
+					.map(([method, op]) =>
+						operationPage(
+							doc,
+							errorsByCode,
+							'https://api.kofra.app',
+							path,
+							method,
+							op,
+							item.parameters
+						)
+					)
+		);
+		expect(pages.length).toBeGreaterThan(0);
+		for (const page of pages)
+			expect(page).toMatch(/^```sh\ncurl -sS -X \w+ '[^']*[?&]dry_run=true[&']/m);
+	});
+});
+
+describe('sync-content', () => {
+	it('refuses a kofra-api checkout with uncommitted contract changes and copies nothing', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'kofra-mcp-sync-'));
+		try {
+			const root = fileURLToPath(new URL('..', import.meta.url).href);
+			for (const file of [
+				'tools/generate.mjs',
+				'tools/sync-content.mjs',
+				'src/sanitize.ts',
+				'src/tokenize.ts'
+			]) {
+				mkdirSync(join(dir, file, '..'), { recursive: true });
+				copyFileSync(join(root, file), join(dir, file));
+			}
+			const api = join(dir, 'kofra-api');
+			const files = [
+				'generated/openapi.json',
+				'generated/errors.json',
+				'generated/docs/errors/bucket_not_found.md',
+				...['core', 'index', 'operations', 'schema'].map((f) => `sdk/typescript/src/${f}.ts`)
+			];
+			for (const file of files) {
+				mkdirSync(join(api, file, '..'), { recursive: true });
+				writeFileSync(join(api, file), '{}\n');
+			}
+			const env = Object.fromEntries(
+				Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))
+			);
+			const git = (...args: string[]) =>
+				execFileSync(
+					'git',
+					['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args],
+					{
+						cwd: api,
+						env
+					}
+				);
+			git('init', '-q');
+			git('add', '.');
+			git('commit', '-qm', 'contract', '--no-gpg-sign');
+			writeFileSync(join(api, 'generated/openapi.json'), '{"edited": true}\n');
+			const sync = spawnSync(process.execPath, [join(dir, 'tools/sync-content.mjs'), api], {
+				env,
+				encoding: 'utf8'
+			});
+			expect(sync.status).toBe(1);
+			expect(sync.stderr).toContain('commit or stash kofra-api contract and SDK changes');
+			expect(existsSync(join(dir, 'content'))).toBe(false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

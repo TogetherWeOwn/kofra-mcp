@@ -1,4 +1,13 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+	chmodSync,
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,6 +94,9 @@ describe('stripControls, invisible and formatting characters', () => {
 	});
 });
 
+// eslint-disable-next-line kofra/no-wall-clock-in-tests -- Vitest's timeout cannot stop a synchronous regex match, so only a budget fails one that backtracks. These inputs take milliseconds, and over a second with a backtracking pattern.
+const now = () => performance.now();
+
 describe('stripControls, unterminated strings', () => {
 	it('removes an unterminated OSC or DCS payload up to the end of its line', () => {
 		expect(stripControls('a\u001b]0;evil title')).toBe('a');
@@ -94,10 +106,16 @@ describe('stripControls, unterminated strings', () => {
 		expect(stripControls('a\u001b]0;one\u001b[31mred')).toBe('ared');
 	});
 
-	// A backtracking pattern takes minutes on these inputs and hits the test timeout.
-	it('strips a 1 MiB unterminated introducer completely', () => {
-		expect(stripControls(`start\u001b]${'x'.repeat(1024 * 1024)}`)).toBe('start');
-		expect(stripControls(`${'\u001b]x'.repeat(100_000)}end`)).toBe('');
+	it('strips a 1 MiB unterminated introducer and many short ones completely, in linear time', () => {
+		const inputs = [
+			`start\u001b]${'x'.repeat(1024 * 1024)}`,
+			`${'\u001b]x'.repeat(20_000)}end`,
+			'\u009dx'.repeat(20_000)
+		];
+		const start = now();
+		const outputs = inputs.map(stripControls);
+		expect(now() - start).toBeLessThan(250);
+		expect(outputs).toEqual(['start', '', '']);
 	});
 });
 
@@ -179,6 +197,7 @@ describe('Origin, exact match', () => {
 });
 
 describe('browser preflight for the MCP transports', () => {
+	// Request headers a browser may send without a preflight (Fetch "CORS-safelisted").
 	const SAFELISTED = new Set(['accept', 'accept-language', 'content-language']);
 
 	async function headersSentBy(era: Era): Promise<Set<string>> {
@@ -283,6 +302,8 @@ describe('browser preflight for the MCP transports', () => {
 				.split(',')
 				.map((h) => h.trim().toLowerCase())
 		);
+		// The SDK client reads Mcp-Session-Id (legacy sessions) and the
+		// negotiated protocol version; Content-Type is always readable.
 		for (const h of ['mcp-session-id', 'mcp-protocol-version'])
 			expect(exposed.has(h), h).toBe(true);
 	});
@@ -318,24 +339,34 @@ describe('line endings in the build-time sanitising check', () => {
 		}
 	});
 
-	it('reports a malformed generated output in --check mode and replaces it in write mode', () => {
+	it('fails --check on a malformed output or an extra page, and write mode repairs only those', () => {
 		const robots = fileURLToPath(new URL('../discovery/robots.txt', import.meta.url).href);
+		const extra = fileURLToPath(new URL('../content/docs/api/zz-extra.md', import.meta.url).href);
 		const original = readFileSync(robots);
 		const mode = statSync(robots).mode & 0o777;
+		const problems = ['extra: content/docs/api/zz-extra.md', 'malformed: discovery/robots.txt'];
 		let planted = false;
 		try {
 			expect(generate({ check: true }).problems, 'outputs must be current first').toEqual([]);
 			planted = true;
 			writeFileSync(robots, original.toString('utf8').replace('\n', '\r\r\n'));
 			chmodSync(robots, 0o444);
-			expect(generate({ check: true }).problems).toEqual(['malformed: discovery/robots.txt']);
+			writeFileSync(extra, '# Extra\n');
+			expect(generate({ check: true }).problems).toEqual(problems);
+			const cli = spawnSync(process.execPath, ['tools/generate.mjs', '--check'], {
+				cwd: fileURLToPath(new URL('..', import.meta.url).href),
+				encoding: 'utf8'
+			});
+			expect(cli.status, cli.stderr).toBe(1);
 			const fixed = generate({ check: false });
-			expect(fixed.problems).toEqual(['malformed: discovery/robots.txt']);
+			expect(fixed.problems).toEqual(problems);
 			expect(fixed.changed).toEqual(['discovery/robots.txt']);
 			expect(readFileSync(robots).equals(original)).toBe(true);
+			expect(existsSync(extra)).toBe(false);
 			expect(generate({ check: true }).problems).toEqual([]);
 		} finally {
 			if (planted) {
+				rmSync(extra, { force: true });
 				rmSync(robots, { force: true });
 				writeFileSync(robots, original);
 				chmodSync(robots, mode);

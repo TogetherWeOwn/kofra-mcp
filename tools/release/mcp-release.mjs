@@ -123,16 +123,16 @@ export function cloudflareApi(env) {
 	};
 }
 
-async function deploy(env) {
+export async function deploy(env, { bundle = BUNDLE, wrangler = wranglerDeploy } = {}) {
 	const settings = releaseSettings(env);
 	const account = env.CLOUDFLARE_ACCOUNT_ID;
 	const api = cloudflareApi(env);
 
-	const files = readdirSync(BUNDLE);
+	const files = readdirSync(bundle);
 	const source = parseJsonc(readFileSync('wrangler.jsonc', 'utf8'));
 	const config = releaseConfig(source, settings, files);
 	const digest = createHash('sha256')
-		.update(readFileSync(join(BUNDLE, 'index.js')))
+		.update(readFileSync(join(bundle, 'index.js')))
 		.digest('hex');
 	console.log(
 		`Deploying ${settings.worker} (index.js sha256 ${digest}) to ${settings.host || 'its workers.dev address'}`
@@ -172,31 +172,9 @@ async function deploy(env) {
 		}
 	}
 
-	const configPath = join(BUNDLE, 'wrangler.release.json');
+	const configPath = join(bundle, 'wrangler.release.json');
 	writeFileSync(configPath, JSON.stringify(config, null, '\t'));
-	// Wrangler's own output and debug log can quote request paths and upstream errors, so
-	// both stay off the job log and the runner's disk.
-	const logs = mkdtempSync(join(tmpdir(), 'wrangler-'));
-	let result;
-	let uploaded;
-	try {
-		result = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', '--config', configPath], {
-			stdio: ['ignore', 'ignore', 'ignore'],
-			env: {
-				...env,
-				WRANGLER_LOG: 'none',
-				WRANGLER_WRITE_LOGS: 'false',
-				WRANGLER_LOG_PATH: logs,
-				WRANGLER_OUTPUT_FILE_PATH: join(logs, 'output.json')
-			},
-			timeout: 180_000
-		});
-		if (result.status === 0)
-			uploaded = deployedVersion(readFileSync(join(logs, 'output.json'), 'utf8'));
-	} finally {
-		rmSync(logs, { recursive: true, force: true });
-	}
-	check(result.status === 0, `Worker deploy failed (exit ${result.status ?? 'unavailable'})`);
+	const uploaded = wrangler(configPath, env);
 	check(uploaded, 'Wrangler did not report the deployed version');
 	const deployments = await api(
 		`/accounts/${account}/workers/scripts/${settings.worker}/deployments`
@@ -251,6 +229,29 @@ async function deploy(env) {
 		);
 	}
 	if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `version=${version}\n`);
+}
+
+function wranglerDeploy(configPath, env) {
+	// Wrangler's own output and debug log can quote request paths and upstream errors, so
+	// both stay off the job log and the runner's disk.
+	const logs = mkdtempSync(join(tmpdir(), 'wrangler-'));
+	try {
+		const result = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', '--config', configPath], {
+			stdio: ['ignore', 'ignore', 'ignore'],
+			env: {
+				...env,
+				WRANGLER_LOG: 'none',
+				WRANGLER_WRITE_LOGS: 'false',
+				WRANGLER_LOG_PATH: logs,
+				WRANGLER_OUTPUT_FILE_PATH: join(logs, 'output.json')
+			},
+			timeout: 180_000
+		});
+		check(result.status === 0, `Worker deploy failed (exit ${result.status ?? 'unavailable'})`);
+		return deployedVersion(readFileSync(join(logs, 'output.json'), 'utf8'));
+	} finally {
+		rmSync(logs, { recursive: true, force: true });
+	}
 }
 
 export function deployedVersion(output) {

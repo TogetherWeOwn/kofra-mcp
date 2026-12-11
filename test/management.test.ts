@@ -57,7 +57,8 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 				connect(era),
 				connect(era, AUTH),
 				connect(era, `${AUTH}, Bearer ${OTHER_TOKEN}`),
-				connectHttp(era, undefined, AUTH)
+				connectHttp(era, undefined, AUTH),
+				connect(era, `Bearer ${OTHER_TOKEN}`)
 			]);
 			try {
 				for (const client of [clients[0], clients[2], clients[3]]) {
@@ -97,6 +98,7 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 				expect(quickstart).toContain('Call `usage_get` with the UTC dates');
 				expect(quickstart).toContain('Kofra keeps daily usage rows for 400 days');
 				const { tools } = await clients[1].listTools();
+				expect((await clients[4].listTools()).tools).toEqual(tools);
 				expect(tools.map((tool) => tool.name)).toEqual([
 					'docs_search',
 					'docs_read',

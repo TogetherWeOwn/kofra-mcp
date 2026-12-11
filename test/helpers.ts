@@ -13,7 +13,7 @@ const privateApi = {
 						method: request.method,
 						headers: request.headers,
 						body: request.body ? await request.text() : undefined,
-						redirect: 'manual',
+						redirect: request.redirect,
 						cache: 'no-store',
 						signal: request.signal
 					}),

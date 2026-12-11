@@ -1,5 +1,5 @@
 import type { Client } from '@modelcontextprotocol/client';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { content } from '../src/content';
 import { MAX_RESULTS, TEXT_NO_RESULTS, TEXT_UNKNOWN_SLUG } from '../src/server';
 import { connect, type Era } from './helpers';
@@ -303,4 +303,48 @@ describe.each(['modern', 'legacy'] as Era[])('MCP over the %s protocol era', (er
 			data: { uri: 'kofra://docs/nope' }
 		});
 	});
+});
+
+it('answers from the bundle without fetching anything at run time', async () => {
+	const fetch = vi.fn(() => Promise.reject(new Error('no network')));
+	vi.stubGlobal('fetch', fetch);
+	try {
+		const client = await connect('modern');
+		await client.callTool({ name: 'docs_search', arguments: { query: 'bucket' } });
+		await client.callTool({ name: 'docs_read', arguments: { slug: 'first-call' } });
+		await client.readResource({ uri: 'kofra://openapi' });
+		await client.close();
+		expect(fetch).not.toHaveBeenCalled();
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it('builds tool descriptions and instructions from no page content', async () => {
+	vi.resetModules();
+	vi.doMock('../src/content', async (importOriginal) => {
+		const real = await importOriginal<typeof import('../src/content')>();
+		const pages = real.content.pages.map((page) => ({
+			...page,
+			title: 'CANARY',
+			description: 'CANARY',
+			text: '# CANARY\n'
+		}));
+		return {
+			...real,
+			content: { ...real.content, pages },
+			pagesBySlug: new Map(pages.map((page) => [page.slug, page]))
+		};
+	});
+	try {
+		const fresh = await import('./helpers');
+		const client = await fresh.connect('modern');
+		const { tools } = await client.listTools();
+		expect(JSON.stringify(await client.listResources())).toContain('CANARY');
+		expect(JSON.stringify([tools, client.getInstructions()])).not.toContain('CANARY');
+		await client.close();
+	} finally {
+		vi.doUnmock('../src/content');
+		vi.resetModules();
+	}
 });
