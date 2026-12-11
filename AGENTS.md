@@ -85,7 +85,6 @@ Most code changes do not need an internal documentation change. Agents can read 
 
 - `docs/internals/` is for architectural decisions and their reasons, constraints that span components, and implementation traps that are hard to discover from the source. Before adding a paragraph, ask what a maintainer would get wrong without it. If reading the relevant code answers the question, leave it out.
 - Do not document every feature, enumerate fields, methods, constants, timeouts, or migration numbers, narrate control flow, maintain file catalogs, or append PR summaries. Anything that can drift will drift; types, tests, and code already record the implementation. The glossary defines shared vocabulary; it is not a feature index.
-- A local reason the code can't show goes in a short nearby code comment. Use an internal doc when the reasoning crosses boundaries or needs context the code cannot carry well. Link to the relevant source instead of copying it.
 - When a documented decision or constraint changes, rewrite or remove the affected text. Do not append another account of the new behavior. A new internal page needs a distinct, durable reason to exist.
 - `docs/user/` helps users accomplish tasks in the shipped product's voice, without implementation details or contributor tooling. Focus on what a feature does, how to start, and anything unintuitive—not descriptions of buttons, layouts, or UI tweaks.
 - `docs/operations/` holds maintainer setup, release, and debugging runbooks. Keep end-user server instructions in `docs/user/`.
@@ -113,23 +112,22 @@ Read the matching doc before changing code in that area; code review enforces th
 
 When a mistake repeats, add its rule here and enforce it as high as it goes: architecture, then types, then a lint whose message names the fix, then a test. Drop a row once its mistake can't happen.
 
-| Rule                                                                                      | Enforced by                                                                                           |
-| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Generated content matches `content/` and the generator                                    | `node tools/generate.mjs --check`, in `vp run build` and `check:changed`                              |
-| Guide links name a bundled page and heading; backticked field paths exist in the contract | `generate --check`                                                                                    |
-| Public files contain no F7 term                                                           | `vp run f7`, in CI and `check:changed`                                                                |
-| Workspace output schemas have the SDK response's field names                              | `tsc`, through `parse()` in `src/management.ts`                                                       |
-| No `any`; comments of 4 lines or fewer; suppressions give a reason                        | lint: `typescript/no-explicit-any`, `kofra/no-low-value-comments`, `kofra/require-suppression-reason` |
-| Unit tests use no wall clock, real-time wait, polling loop or test-in-a-loop              | lint: the `kofra/*` test rules (off in `e2e/`, which drives real processes)                           |
-| Origin checks, sanitising, `noindex`, cache headers, bearer forwarding                    | `test/http.test.ts`, `test/hardening.test.ts`, `test/management.test.ts`                              |
-| Pinned actions, scoped secrets, main-only deploys, same-repository previews               | `.github/scripts/workflow-policy.test.cjs`                                                            |
-| No unused files, exports or dependencies                                                  | `vp run knip:check`                                                                                   |
-| Kill only your own PIDs; never deploy; no repo-wide local checks; no detached processes   | Nothing. Prose only.                                                                                  |
+| Rule                                                                                      | Enforced by                                                                 |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Generated content matches `content/` and the generator                                    | `node tools/generate.mjs --check`, in `vp run build` and `check:changed`    |
+| Guide links name a bundled page and heading; backticked field paths exist in the contract | `generate --check`                                                          |
+| Public files contain no F7 term                                                           | `vp run f7`, in CI and `check:changed`                                      |
+| Workspace output schemas have the SDK response's field names                              | `tsc`, through `parse()` in `src/management.ts`                             |
+| No `any`; suppressions give a reason                                                      | lint: `typescript/no-explicit-any`, `kofra/require-suppression-reason`      |
+| Unit tests use no wall clock, real-time wait, polling loop or test-in-a-loop              | lint: the `kofra/*` test rules (off in `e2e/`, which drives real processes) |
+| Origin checks, sanitising, `noindex`, cache headers, bearer forwarding                    | `test/http.test.ts`, `test/hardening.test.ts`, `test/management.test.ts`    |
+| Pinned actions, scoped secrets, main-only deploys, same-repository previews               | `.github/scripts/workflow-policy.test.cjs`                                  |
+| No unused files, exports or dependencies                                                  | `vp run knip:check`                                                         |
+| Kill only your own PIDs; never deploy; no repo-wide local checks; no detached processes   | Nothing. Prose only.                                                        |
 
 ## Taste
 
 - Complexity belongs in the build (`tools/`). The Worker stays a thin, stateless MCP handler over a checked content bundle and the Kofra API.
 - Inferred types over annotations.
-- Default to no comment. Write one only for a constraint, external quirk, or invariant the code can't show.
 - Security matters, but do not over-index on dev-mode or maintainer-only features. Read [SECURITY.md](SECURITY.md) before auditing or triaging reports.
 - If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.
