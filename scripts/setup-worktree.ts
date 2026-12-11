@@ -42,7 +42,7 @@ if (!projectRoot) {
 }
 
 // Use the shell for Windows vp shims.
-const install = NodeChildProcess.spawn("vp i --frozen-lockfile -- --yes", {
+const install = NodeChildProcess.spawn("vp i --frozen-lockfile", {
   cwd: worktree,
   shell: true,
   stdio: ["ignore", "pipe", "pipe"],
