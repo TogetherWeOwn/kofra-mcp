@@ -21,7 +21,7 @@ function load(scheme, style = "semver") {
 const P = "";
 const sha = "0123456789abcdef0123";
 
-test("this repository uses the scheme it was rendered with", () => {
+test("this repository keeps the semver scheme its existing tags use", () => {
   assert.equal(require("./resolve-release.cjs").VERSION_SCHEME, "semver");
 });
 
