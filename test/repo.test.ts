@@ -112,9 +112,17 @@ describe.skipIf(process.platform === 'win32')('scripts/setup-worktree.ts', () =>
 	});
 
 	it('leaves a failed marker when cancelled during the install', async () => {
-		// The stand-in outlives its killed shell for a moment, like a child the shell leaves behind.
+		// Dash runs vp under the shell it kills, while Bash replaces itself with vp, so vp ends on
+		// TERM or when its shell is gone. A background child keeps the install output open after that.
 		const { dir, worktree, args, env } = setupFixture(
-			'echo installing\nfor i in $(seq 100); do kill -0 $PPID 2>/dev/null || break; sleep 0.05; done\ntouch installer-gone\n'
+			[
+				'echo installing',
+				'vp=$$',
+				'(while kill -0 $vp 2>/dev/null; do sleep 0.05; done; sleep 0.2; touch installer-gone) &',
+				"trap 'exit 143' TERM",
+				'for i in $(seq 100); do kill -0 $PPID 2>/dev/null || break; sleep 0.05; done',
+				''
+			].join('\n')
 		);
 		try {
 			const setup = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'inherit'] });

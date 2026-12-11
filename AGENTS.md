@@ -43,7 +43,7 @@ People who connect an MCP client are users; people changing this repo are develo
 1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
 1. **Leaking account data into the public server.** Keep the documentation server read-only and free of account data. Preserve its browser origin checks, response sanitisation, and preview indexing policy when changing how it serves docs.
 1. **Hand-editing copied content.** Nothing re-checks `content/openapi.json`, `content/errors.json`, `content/docs/errors/` or `content/sdk/` against kofra-api. Change kofra-api and run `node tools/sync-content.mjs`.
-1. **Publishing private details.** Keep credentials, production configuration values, private paths, internal references, and personal details out of commits, PRs, review comments, and any files or output published with a change. F7 catches only its deny-list, and it skips `.agents/`, `.claude/`, `.devcontainer/`, `.github/actions/`, `.macroscope/` and `.github/*.td`.
+1. **Publishing private details.** Keep credentials, production configuration values, private paths, internal references, and personal details out of commits, PRs, review comments, and any files or output published with a change. F7 catches only its deny-list, and it skips `pnpm-lock.yaml`, `.agents/`, `.claude/`, `.devcontainer/`, `.github/actions/`, `.macroscope/` and `.github/*.td`.
 
 ## Hit every surface
 

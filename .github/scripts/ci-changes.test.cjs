@@ -42,8 +42,9 @@ function detect(t, event, changed, before) {
   if (changed) commit(changed);
   const output = join(dir, "github-output");
   writeFileSync(output, "");
-  spawnSync("bash", ["-c", script], {
+  const run = spawnSync("bash", ["-c", script], {
     cwd: dir,
+    encoding: "utf8",
     env: {
       ...env,
       EVENT_NAME: event,
@@ -52,6 +53,7 @@ function detect(t, event, changed, before) {
       RUNNER_TEMP: dir,
     },
   });
+  assert.equal(run.status, 0, run.stderr);
   return Object.fromEntries(
     readFileSync(output, "utf8")
       .split("\n")
