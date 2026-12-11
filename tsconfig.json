@@ -16,5 +16,14 @@
 		"skipLibCheck": true,
 		"types": ["node", "./worker-configuration.d.ts"]
 	},
-	"include": ["src", "test", "e2e", "tools", "vitest.config.ts"]
+	"include": [
+		"src",
+		"test",
+		"e2e",
+		"tools",
+		"scripts",
+		"vitest.config.ts",
+		"vite.config.ts",
+		".coderabbit.config.ts"
+	]
 }

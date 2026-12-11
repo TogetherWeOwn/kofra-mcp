@@ -190,12 +190,10 @@ const createBucketInput = cacheToolSchema(
 const deleteBucketInput = cacheToolSchema(
 	z.strictObject({ bucket: bucketName, confirm: z.boolean(), idempotency_key: requestKey })
 );
-const deletedBucket = z.strictObject({ deleted: z.literal(true), bucket: bucketName });
 const rotateKeyInput = cacheToolSchema(z.strictObject({ key_id: keyId }));
 const revokeKeyInput = cacheToolSchema(
 	z.strictObject({ key_id: keyId, confirm: z.boolean(), idempotency_key: requestKey })
 );
-const revokedKey = z.strictObject({ revoked: z.literal(true), key_id: keyId });
 const usageRangeInput = cacheToolSchema(paging.extend({ start_date: date, end_date: date }));
 const bucketPage = page(bucket);
 const keyPage = page(key);
@@ -246,6 +244,29 @@ function errorText(error: unknown, operation: 'read' | 'write'): string {
 	return 'Kofra API did not complete the request. Check the current state before retrying a write.';
 }
 
+type Fields<T> = T extends readonly (infer Item)[]
+	? Fields<Item>
+	: T extends object
+		? { [K in keyof T]-?: Fields<NonNullable<T[K]>> }
+		: 'value';
+type SameFields<A, B> = [Fields<A>] extends [Fields<B>]
+	? [Fields<B>] extends [Fields<A>]
+		? true
+		: false
+	: false;
+// Compares field names only. The schemas narrow values the SDK types leave as plain strings and numbers.
+type Matching<Output extends z.ZodType, Response> =
+	SameFields<z.output<Output>, Response> extends true
+		? unknown
+		: { 'Output fields differ from the Kofra API response': Fields<Response> };
+
+function parse<Output extends z.ZodType, Response>(
+	output: Output & Matching<Output, Response>,
+	response: Response
+): z.output<Output> {
+	return z.parse<Output>(output, response);
+}
+
 function callOptions(signal: AbortSignal, idempotencyKey?: string): CallOptions {
 	return { signal: AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]), idempotencyKey };
 }
@@ -263,12 +284,10 @@ export function registerManagementTools(
 		operation: 'read' | 'write',
 		signal: AbortSignal,
 		call: (options: CallOptions) => Promise<unknown>,
-		output: z.ZodType,
 		idempotencyKey?: string
 	): Promise<CallToolResult> {
 		try {
-			const result = output.parse(await call(callOptions(signal, idempotencyKey)));
-			const text = JSON.stringify(result);
+			const text = JSON.stringify(await call(callOptions(signal, idempotencyKey)));
 			if (text.includes(token)) return safeError(undefined, operation);
 			return { content: [{ type: 'text', text }] };
 		} catch (error) {
@@ -278,7 +297,7 @@ export function registerManagementTools(
 
 	async function keyHandoff(signal: AbortSignal, action: string): Promise<CallToolResult> {
 		try {
-			const info = tokenInfo.parse(await verifyToken(callOptions(signal)));
+			const info = parse(tokenInfo, await verifyToken(callOptions(signal)));
 			if (!info.scopes.includes('keys:write'))
 				return fail('insufficient_scope: This action requires keys:write.');
 			return fail(action);
@@ -295,7 +314,9 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(args, { mcpReq }) =>
-			run('read', mcpReq.signal, (options) => api.buckets.list(args, options), bucketPage)
+			run('read', mcpReq.signal, async (options) =>
+				parse(bucketPage, await api.buckets.list(args, options))
+			)
 	);
 
 	server.registerTool(
@@ -306,7 +327,9 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(args, { mcpReq }) =>
-			run('read', mcpReq.signal, (options) => api.buckets.get(args, options), bucket)
+			run('read', mcpReq.signal, async (options) =>
+				parse(bucket, await api.buckets.get(args, options))
+			)
 	);
 
 	server.registerTool(
@@ -320,8 +343,7 @@ export function registerManagementTools(
 			run(
 				'write',
 				mcpReq.signal,
-				(options) => api.buckets.create({ body: { name } }, options),
-				bucket,
+				async (options) => parse(bucket, await api.buckets.create({ body: { name } }, options)),
 				idempotency_key
 			)
 	);
@@ -344,7 +366,6 @@ export function registerManagementTools(
 					if (result !== undefined) throw new Error('Expected an empty deletion response');
 					return { deleted: true, bucket };
 				},
-				deletedBucket,
 				idempotency_key
 			);
 		}
@@ -359,7 +380,9 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(args, { mcpReq }) =>
-			run('read', mcpReq.signal, (options) => api.keys.list(args, options), keyPage)
+			run('read', mcpReq.signal, async (options) =>
+				parse(keyPage, await api.keys.list(args, options))
+			)
 	);
 
 	server.registerTool(
@@ -410,7 +433,6 @@ export function registerManagementTools(
 					if (result !== undefined) throw new Error('Expected an empty revocation response');
 					return { revoked: true, key_id };
 				},
-				revokedKey,
 				idempotency_key
 			);
 		}
@@ -425,7 +447,9 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(_args, { mcpReq }) =>
-			run('read', mcpReq.signal, (options) => api.usage.get({}, options), currentUsage)
+			run('read', mcpReq.signal, async (options) =>
+				parse(currentUsage, await api.usage.get({}, options))
+			)
 	);
 
 	server.registerTool(
@@ -444,22 +468,18 @@ export function registerManagementTools(
 			// The API returns at most one row per day, in ascending order. A full
 			// range-sized page has reached the end date even if some days are missing.
 			const pageLimit = rangeDays < (limit ?? DEFAULT_USAGE_PAGE_SIZE) ? rangeDays : limit;
-			return run(
-				'read',
-				mcpReq.signal,
-				async (options) => {
-					const response = usagePage.parse(
-						await api.usage.days({ after, limit: pageLimit, cursor }, options)
-					);
-					return {
-						data: response.data.filter(({ day }) => day >= start_date && day <= end_date),
-						next_cursor: response.data.some(({ day }) => day >= end_date)
-							? null
-							: response.next_cursor
-					};
-				},
-				usagePage
-			);
+			return run('read', mcpReq.signal, async (options) => {
+				const response = parse(
+					usagePage,
+					await api.usage.days({ after, limit: pageLimit, cursor }, options)
+				);
+				return {
+					data: response.data.filter(({ day }) => day >= start_date && day <= end_date),
+					next_cursor: response.data.some(({ day }) => day >= end_date)
+						? null
+						: response.next_cursor
+				};
+			});
 		}
 	);
 
@@ -471,6 +491,7 @@ export function registerManagementTools(
 			inputSchema: emptyInput,
 			annotations: READ
 		},
-		(_args, { mcpReq }) => run('read', mcpReq.signal, verifyToken, tokenInfo)
+		(_args, { mcpReq }) =>
+			run('read', mcpReq.signal, async (options) => parse(tokenInfo, await verifyToken(options)))
 	);
 }
