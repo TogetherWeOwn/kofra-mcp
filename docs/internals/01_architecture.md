@@ -3,7 +3,8 @@
 ## Runtime
 
 One stateless Cloudflare Worker (`src/index.ts`) and a local stdio process (`src/stdio.ts`) serve the same
-`createServer()`. Their only data is the content bundle, `generated/content.json`, compiled in at build time:
+`createServer()`. Their only data is the content bundle, `generated/content.json`. The Worker build compiles it
+in, and the stdio build leaves it external, so `dist/kofra-mcp.mjs` reads it from `generated/` at start. There is
 no database, KV, R2, Durable Object or queue. Bindings and telemetry are in `wrangler.jsonc`; hosts and
 environments are in [04_worker_deploys.md](../operations/04_worker_deploys.md).
 

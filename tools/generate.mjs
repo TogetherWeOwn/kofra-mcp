@@ -400,26 +400,26 @@ export function brokenReferences(pages, doc) {
 	for (const schema of Object.values(doc.components?.schemas ?? {}))
 		for (const [name, value] of Object.entries(fieldsOf(schema)))
 			fields.set(name, [...(fields.get(name) ?? []), value]);
+	const prose = new Map(pages.map(({ slug, text }) => [slug, text.replace(/```[\s\S]*?```/g, '')]));
 	const headings = new Map(
-		pages.map(({ slug, text }) => [
+		pages.map(({ slug }) => [
 			slug,
-			new Set(
-				[...text.replace(/```[\s\S]*?```/g, '').matchAll(/^#{1,6} (.+)$/gm)].map((m) =>
-					anchorOf(m[1])
-				)
-			)
+			new Set([...prose.get(slug).matchAll(/^#{1,6} (.+)$/gm)].map((m) => anchorOf(m[1])))
 		])
 	);
 	const broken = [];
 	for (const { slug, text } of pages) {
-		for (const [, href] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+		const hrefs = [
+			...prose.get(slug).matchAll(/\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g),
+			...prose.get(slug).matchAll(/^ {0,3}\[[^\]]+\]:\s*(\S+)/gm)
+		].map((m) => m[1]);
+		for (const href of hrefs) {
 			const absolute = href.startsWith(`${PUBLIC_BASE}/docs/`);
 			if (!absolute && /^[a-z]+:/.test(href)) continue;
-			const target = absolute
-				? href.slice(`${PUBLIC_BASE}/docs/`.length)
-				: posix.join(posix.dirname(slug), href);
-			const [path, fragment] = target.split('#');
-			const anchors = headings.get(path ? path.replace(/\.md$/, '') : slug);
+			const target = absolute ? href.slice(`${PUBLIC_BASE}/docs/`.length) : href;
+			const [link, fragment] = target.split('#');
+			const path = !link ? slug : absolute ? link : posix.join(posix.dirname(slug), link);
+			const anchors = headings.get(path.replace(/\.md$/, ''));
 			if (!anchors) broken.push(`${slug}.md links to ${href}, which is not a bundled page`);
 			else if (fragment && !anchors.has(fragment))
 				broken.push(`${slug}.md links to ${href}, which names no heading on that page`);

@@ -77,14 +77,18 @@ describe('guide references', () => {
 		const pages = [
 			{
 				slug: 'guide',
-				text: '# Guide\n\n[a](other.md#first-step) [b](other.md#gone) [c](missing.md)\n\n`upload_24h.used_bytes` `upload_24h.measured`'
+				text: '# Guide\n\n[a](other.md#first-step) [b](other.md#gone) [c](missing.md) [d](absent.md "Title")\n\n`upload_24h.used_bytes` `upload_24h.measured`\n\n```md\n[x](example.md)\n```\n\n[e]: gone.md\n'
 			},
-			{ slug: 'other', text: '# Other\n\n## First step\n' }
+			{ slug: 'other', text: '# Other\n\n## First step\n' },
+			{ slug: 'api/example', text: '# Example\n\n## Parameters\n\n[p](#parameters) [q](#nope)\n' }
 		];
 		expect(brokenReferences(pages, doc)).toEqual([
 			'guide.md links to other.md#gone, which names no heading on that page',
 			'guide.md links to missing.md, which is not a bundled page',
-			'guide.md names `upload_24h.measured`, which is not a field in content/openapi.json'
+			'guide.md links to absent.md, which is not a bundled page',
+			'guide.md links to gone.md, which is not a bundled page',
+			'guide.md names `upload_24h.measured`, which is not a field in content/openapi.json',
+			'api/example.md links to #nope, which names no heading on that page'
 		]);
 	});
 });

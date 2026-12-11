@@ -154,16 +154,21 @@ test("the ruleset's required check needs every other CI job", () => {
   );
 });
 
+const guard = (block) => condition(block).replace(/\s+/g, " ").trim();
+
 test("production deploys only from main", () => {
   const { deploy_production } = jobs(workflow("deploy-production.yml"));
-  assert.match(condition(deploy_production), /github\.ref == 'refs\/heads\/main'/);
+  assert.equal(
+    guard(deploy_production),
+    "github.repository == 'TogetherWeOwn/kofra-mcp' && github.ref == 'refs/heads/main'",
+  );
 });
 
 test("previews, which run PR code with staging secrets, run only for same-repository PRs", () => {
   const { deploy_preview } = jobs(workflow("mcp-preview.yml"));
-  assert.match(
-    condition(deploy_preview),
-    /github\.event\.pull_request\.head\.repo\.full_name == github\.repository &&/,
+  assert.equal(
+    guard(deploy_preview),
+    "github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'preview')",
   );
 });
 
