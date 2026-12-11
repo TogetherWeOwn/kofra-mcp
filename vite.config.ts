@@ -1,37 +1,16 @@
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
-import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
-import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
 
 const TEST_EXCLUDE = [
-  "**/.repos/**",
   "**/.t3/**",
   "**/node_modules/**",
   "**/dist/**",
   "**/.{idea,git,cache,output,temp}/**",
 ];
 
-const TEST_CONFIG_PACKAGES: string[] = [];
-const isRepoRootTestRun = process.cwd() === import.meta.dirname;
-
-const ownedTestProjects = await (async () => {
-  const files = isRepoRootTestRun ? await cliTestFiles() : undefined;
-  if (!files) return undefined;
-  const owner = (file: string) => {
-    return TEST_CONFIG_PACKAGES.find((dir) => file.startsWith(`${dir}/`)) ?? "root";
-  };
-  return new Set(files.map(owner));
-})();
-const includesTestProject = (project: string) => ownedTestProjects?.has(project) ?? true;
-
-const taskCacheConfig = { scripts: false };
-
 export default defineConfig({
   run: {
-    cache: taskCacheConfig,
-    tasks: {
-      ...cachedTestTasks(process.env.KOFRA_MCP_CACHED_TESTS),
-    },
+    cache: { scripts: false },
   },
   test: {
     environment: "node",
@@ -57,33 +36,13 @@ export default defineConfig({
         "cancelIdleCallback",
       ],
     },
-    ...(isRepoRootTestRun
-      ? {
-          projects: [
-            ...TEST_CONFIG_PACKAGES.filter(includesTestProject),
-            ...(includesTestProject("root")
-              ? [
-                  {
-                    extends: true,
-                    test: {
-                      name: "root",
-                      exclude: [...TEST_EXCLUDE, ...TEST_CONFIG_PACKAGES.map((dir) => `${dir}/**`)],
-                    },
-                  },
-                ]
-              : []),
-          ],
-        }
-      : {}),
   },
   staged: {
     "*": ["vp fmt --no-error-on-unmatched-pattern", "vp lint --no-error-on-unmatched-pattern"],
   },
   fmt: {
     ignorePatterns: [
-      ".repos/**",
       "dist",
-      "dist-electron",
       "node_modules",
       "pnpm-lock.yaml",
       "*.tsbuildinfo",
@@ -121,10 +80,7 @@ export default defineConfig({
   },
   lint: {
     ignorePatterns: [
-      ".repos",
-      ".repos/**",
       "dist",
-      "dist-electron",
       "node_modules",
       "pnpm-lock.yaml",
       "*.tsbuildinfo",

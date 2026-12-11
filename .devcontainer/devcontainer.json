@@ -35,11 +35,7 @@
       "extensions": ["oxc.oxc-vscode"],
       "settings": {
         "files.watcherExclude": {
-          "**/.repos/**": true,
           "**/.t3/**": true
-        },
-        "search.exclude": {
-          "**/.repos": true
         }
       }
     }

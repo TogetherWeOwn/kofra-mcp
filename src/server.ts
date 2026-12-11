@@ -12,10 +12,10 @@ import { capUtf8, stripControls } from './sanitize';
 import { search } from './search';
 import { cacheToolSchema } from './tool-schema';
 
-export const SERVER_NAME = 'kofra-docs';
-export const SERVER_VERSION = '0.1.0';
+const SERVER_NAME = 'kofra-docs';
+const SERVER_VERSION = '0.1.0';
 
-export const MAX_PAGE_BYTES = 1024 * 1024;
+const MAX_PAGE_BYTES = 1024 * 1024;
 export const MAX_RESULTS = 20;
 const DEFAULT_RESULTS = 5;
 const DOC_URI_PREFIX = 'kofra://docs/';
@@ -31,7 +31,7 @@ const READ_ONLY = {
 
 export const TEXT_UNKNOWN_SLUG =
 	'No documentation page matches this reference. Pass a slug or documentation URI returned by docs_search.';
-export const TEXT_FAILED = 'The documentation server could not complete this request.';
+const TEXT_FAILED = 'The documentation server could not complete this request.';
 export const TEXT_NO_RESULTS =
 	'No documentation page matches this query. Try fewer or different words. ' +
 	'For pricing, plans, payment and billing, call docs_read with slug storage-plans. ' +
@@ -108,7 +108,7 @@ const readSchemas = {
 	outputSchema: cacheToolSchema(readOutput)
 };
 
-export const docUri = (slug: string) => `${DOC_URI_PREFIX}${slug}`;
+const docUri = (slug: string) => `${DOC_URI_PREFIX}${slug}`;
 
 function publicResource(
 	name: string,

@@ -14,7 +14,7 @@ const MANAGEMENT_ROUTE = '/mcp';
 
 export const ROBOTS_HEADER_VALUE = 'noindex';
 
-export const ALLOWED_ORIGINS: ReadonlySet<string> = new Set([
+const ALLOWED_ORIGINS: ReadonlySet<string> = new Set([
 	'https://kofra.app',
 	'https://www.kofra.app',
 	'https://console.kofra.app',
@@ -30,7 +30,7 @@ function isLocalOrigin(origin: URL): boolean {
 	);
 }
 
-export function acceptedOrigin(request: Request, url: URL): string | null | false {
+function acceptedOrigin(request: Request, url: URL): string | null | false {
 	const raw = request.headers.get('Origin');
 	if (raw === null) return null;
 	if (ALLOWED_ORIGINS.has(raw)) return raw;
@@ -177,7 +177,7 @@ async function route(
 	return { response: staticRoute(request.method, url) ?? notFound() };
 }
 
-export const VERSION_HEADER = 'Kofra-MCP-Version';
+const VERSION_HEADER = 'Kofra-MCP-Version';
 
 function versionId(env: unknown): string | undefined {
 	const id =
