@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { privateApi } from '../src/private-api';
 
@@ -32,12 +33,23 @@ it('forwards cancellation to an in-flight call and removes its listeners', async
 	const loader = { get: () => ({ getEntrypoint: () => ({ open: async () => target }) }) };
 	const transport = privateApi(loader as unknown as WorkerLoader, 'test', origin);
 	const controller = new AbortController();
-	const remove = vi.spyOn(controller.signal, 'removeEventListener');
 	const pending = transport(origin, { signal: controller.signal });
 	await started.promise;
 	controller.abort();
 	await expect(pending).rejects.toThrow('Workspace API unavailable');
 	expect(target.abort).toHaveBeenCalledOnce();
 	expect(target[Symbol.dispose]).toHaveBeenCalledOnce();
-	expect(remove).toHaveBeenCalledTimes(2);
+});
+
+it('leaves no abort listener on the caller signal after a call completes', async () => {
+	const target = {
+		abort: vi.fn(),
+		send: async () => new Response('ok'),
+		[Symbol.dispose]: vi.fn()
+	};
+	const loader = { get: () => ({ getEntrypoint: () => ({ open: async () => target }) }) };
+	const transport = privateApi(loader as unknown as WorkerLoader, 'test', origin);
+	const controller = new AbortController();
+	await (await transport(origin, { signal: controller.signal })).text();
+	expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
 });

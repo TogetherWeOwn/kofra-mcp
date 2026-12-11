@@ -300,6 +300,23 @@ describe('management tool execution', () => {
 		}
 	});
 
+	it('refuses a response that echoes the caller token in a field it would return', async () => {
+		upstream(() =>
+			Response.json({
+				data: [{ id: KEY, name: TOKEN, grants: [], created_at: DATE, last_used_at: null }],
+				next_cursor: null
+			})
+		);
+		const client = await connect('modern', AUTH);
+		try {
+			const listed = await client.callTool({ name: 'keys_list', arguments: {} });
+			expect(listed.isError).toBe(true);
+			expect(JSON.stringify(listed)).not.toContain(TOKEN);
+		} finally {
+			await client.close();
+		}
+	});
+
 	it('gets and creates buckets, and lets the API enforce non-empty and console approval rules', async () => {
 		const requests = upstream((r) => {
 			if (r.method === 'POST') return Response.json(BUCKET, { status: 201 });
@@ -542,7 +559,25 @@ describe('management tool execution', () => {
 	);
 
 	it('never caches MCP responses over HTTP', async () => {
-		const response = await call('/mcp', { headers: { Authorization: AUTH } });
+		const response = await call('/mcp', {
+			method: 'POST',
+			headers: {
+				Authorization: AUTH,
+				'Content-Type': 'application/json',
+				Accept: 'application/json, text/event-stream'
+			},
+			body: JSON.stringify({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'initialize',
+				params: {
+					protocolVersion: '2025-06-18',
+					capabilities: {},
+					clientInfo: { name: 'raw', version: '0' }
+				}
+			})
+		});
+		expect(response.status).toBe(200);
 		expect(response.headers.get('Cache-Control')).toBe('no-store');
 		expect(response.headers.get('Vary')).toContain('Authorization');
 		await response.body?.cancel();

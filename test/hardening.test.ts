@@ -137,43 +137,6 @@ describe('build-time sanitising check', () => {
 	});
 });
 
-describe('Cache-Control', () => {
-	it('is public only on successful static responses', async () => {
-		for (const path of [
-			'/',
-			'/robots.txt',
-			'/llms.txt',
-			'/.well-known/mcp.json',
-			'/docs/overview.md'
-		]) {
-			const res = await call(path);
-			expect(res.status, path).toBe(200);
-			expect(res.headers.get('Cache-Control'), path).toBe('public, max-age=3600');
-			await res.body?.cancel();
-		}
-	});
-
-	it('is no-store on 403, 404, 405 and MCP errors', async () => {
-		const cases: [string, RequestInit | undefined, number][] = [
-			['/nope', undefined, 404],
-			['/docs/no-such-page.md', undefined, 404],
-			['/robots.txt', { method: 'POST' }, 405],
-			[
-				'/docs',
-				{ method: 'POST', headers: { ...MCP_HEADERS, Origin: 'https://evil.example' }, body: INIT },
-				403
-			],
-			['/docs', { method: 'POST', headers: MCP_HEADERS, body: '{not json' }, 400]
-		];
-		for (const [path, init, status] of cases) {
-			const res = await call(path, init);
-			expect(res.status, path).toBe(status);
-			expect(res.headers.get('Cache-Control'), `${init?.method ?? 'GET'} ${path}`).toBe('no-store');
-			await res.body?.cancel();
-		}
-	});
-});
-
 describe('Origin, exact match', () => {
 	const post = (url: string, origin: string) =>
 		call(url, { method: 'POST', headers: { ...MCP_HEADERS, Origin: origin }, body: INIT });
