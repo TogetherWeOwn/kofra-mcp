@@ -91,12 +91,13 @@ export default defineConfig({
     plugins: ["eslint", "oxc", "unicorn", "typescript"],
     jsPlugins: ["./oxlint-plugin-kofra/index.ts"],
     categories: {
-      correctness: "warn",
+      correctness: "error",
       suspicious: "warn",
       perf: "warn",
     },
     rules: {
       "oxc/no-accumulating-spread": "error",
+      "typescript/no-explicit-any": "error",
       "eslint/no-unused-vars": [
         "error",
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" },
@@ -111,14 +112,12 @@ export default defineConfig({
     },
     overrides: [
       {
-        files: ["src/**", "test/**", "e2e/**", "tools/**"],
+        // e2e drives a real wrangler dev process, so it waits on the real clock.
+        files: ["e2e/**"],
         rules: {
-          "kofra/no-low-value-comments": "warn",
-          "kofra/no-polling-loop-in-tests": "warn",
-          "kofra/no-real-time-wait-in-tests": "warn",
-          "kofra/no-test-in-loop": "warn",
-          "kofra/no-wall-clock-in-tests": "warn",
-          "kofra/require-suppression-reason": "warn",
+          "kofra/no-polling-loop-in-tests": "off",
+          "kofra/no-real-time-wait-in-tests": "off",
+          "kofra/no-wall-clock-in-tests": "off",
         },
       },
     ],

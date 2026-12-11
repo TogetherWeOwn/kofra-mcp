@@ -8,7 +8,7 @@ const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression", "Fun
 const COUNTER_OPERATORS = new Set(["<", "<=", ">", ">="]);
 const TIMERS = new Set(["setImmediate", "setTimeout"]);
 const MESSAGE =
-  "Polling loop in a test. Spinning on `yieldNow`/`sleep` is scheduler- and load-dependent. Await the `Deferred`, `Queue.take`, `Stream` element, `drain()`, or `expect.poll` that marks the milestone.";
+  "Polling loop in a test. Spinning on `yieldNow`/`sleep` is scheduler- and load-dependent. Await the promise or event that marks the milestone, or use `expect.poll`.";
 
 type LoopNode = ESTree.ForStatement | ESTree.WhileStatement | ESTree.DoWhileStatement;
 

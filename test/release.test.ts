@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	parseJsonc,
 	releaseConfig,
@@ -22,11 +22,18 @@ import { call } from './helpers';
 const HOST = 'mcp-staging.kofra.app';
 const TOKEN = 'release-canary-token-0123456789abcdef';
 const WORKSPACE = 'ws_fixture';
-const FUTURE = new Date(Date.now() + 60 * 86_400_000).toISOString();
+const NOW = Date.parse('2026-06-01T00:00:00Z');
+const DAY_MS = 86_400_000;
+const FUTURE = new Date(NOW + 60 * DAY_MS).toISOString();
 const VERSION = '0f6a2b4c-1d3e-4f50-8a9b-0c1d2e3f4a5b';
 let served = VERSION;
 
+beforeEach(() => {
+	vi.setSystemTime(NOW);
+});
+
 afterEach(() => {
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	served = VERSION;
 });
@@ -207,7 +214,7 @@ describe('release smoke', () => {
 		for (const [bad, reason] of [
 			[{ ...info, workspace_id: 'ws_member' }, 'another workspace'],
 			[{ ...info, scopes: ['buckets:read', 'usage:read', 'keys:write'] }, 'not read-only'],
-			[{ ...info, expires_at: new Date(Date.now() + 3 * 86_400_000).toISOString() }, 'rotate']
+			[{ ...info, expires_at: new Date(NOW + 3 * DAY_MS).toISOString() }, 'rotate']
 		] as const) {
 			stagingApi(bad);
 			await expect(checkCanary(fixture, bindingFetch)).rejects.toThrow(reason);
@@ -277,7 +284,7 @@ describe('checker lifecycle', () => {
 		const trigger = await checkerTrigger(await checkerKey(secret));
 		const settings = {
 			CHECKER_KEY: secret,
-			CHECKER_EXPIRES_AT: Date.now() + 60_000,
+			CHECKER_EXPIRES_AT: NOW + 60_000,
 			RELEASE_WORKER: { fetch }
 		};
 		const makeRequest = (value: string) =>

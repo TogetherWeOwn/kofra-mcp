@@ -85,7 +85,7 @@ describe("kofra/no-polling-loop-in-tests", () => {
         });
     `,
     (output) => {
-      assert.match(output, /Await the `Deferred`/);
+      assert.match(output, /Await the promise or event that marks the milestone/);
     },
   );
 

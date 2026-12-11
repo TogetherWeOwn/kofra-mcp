@@ -21,7 +21,7 @@ const MOCK_METHODS = new Set([
 ]);
 
 const MESSAGE =
-  "Wall-clock reading in a test; elapsed-time assertions pass or fail with runner load. Use TestClock/`Clock` under `it.effect`, `vi.setSystemTime`, or a fixed epoch. Benchmarks live behind an env gate.";
+  "Wall-clock reading in a test; elapsed-time assertions pass or fail with runner load. Use `vi.setSystemTime` or a fixed epoch. Benchmarks live behind an env gate.";
 
 const isStringLiteral = (node: unknown) =>
   Option.exists(

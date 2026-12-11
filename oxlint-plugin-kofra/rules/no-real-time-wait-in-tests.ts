@@ -12,7 +12,7 @@ const TESTER_ROOTS = new Set(["it", "test"]);
 const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"]);
 
 const REAL_CLOCK_MESSAGE =
-  "Real-clock wait in a test. Await the `Deferred`/`Queue`/event that marks the milestone, or run under `it.effect` and `TestClock.adjust`. `it.live` is for subprocess/network fixtures, not for sleeping.";
+  "Real-clock wait in a test. Await the promise or event that marks the milestone, or use `vi.useFakeTimers` and `vi.advanceTimersByTime`.";
 const UNDRIVEN_TEST_CLOCK_MESSAGE =
   "Sleeps on the TestClock never fire without `TestClock.adjust`; this test can only time out.";
 const MIXED_CLOCK_MESSAGE =
