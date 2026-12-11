@@ -1,6 +1,35 @@
 #!/usr/bin/env node
-// Terms are SHA-256 hashes in terms.json because a plain list would publish the words it guards.
-// Fails closed: an unreadable file, or a NUL byte without a binary extension, is a finding.
+// Copied unchanged from TogetherWeOwn/kofra-api tools/f7/ (with terms.json and
+// allow.json). Update all three from there, never edit them here.
+// F7 deny-list: customer-facing material must not name how or where data is
+// stored, the internal project, people, or private paths.
+//
+// The terms are stored as SHA-256 hashes (tools/f7/terms.json), because a
+// plain list would itself publish the words it guards. Three classes:
+//
+//   strict   matched as a substring of every word-like token in every file
+//            (tokens join runs of letters and digits split by ".", "_" or
+//            "-", lowercased, separators removed), terms of 5+ characters;
+//   short    terms under 5 characters, matched as the start of a token or of a
+//            token part, so random-looking strings do not trip them;
+//   prose    ordinary words, matched case-insensitively as whole words and as
+//            each hyphen-separated and camelCase part of a word, only in
+//            customer-readable text: Markdown, HTML, plain text, files without
+//            an extension (LICENSE), comments in code, and the description, summary,
+//            title, hint, detail, meaning, reason, note and label strings of
+//            JSON and YAML files. Exact tokens in tools/f7/allow.json are
+//            skipped there (for example the HTTP method name in capitals, and its
+//            plural).
+//
+// Plus two plain-text rules: no e-mail address outside the example and
+// Kofra role domains (and the company legal contact, legal@two.gg), and no
+// home-directory path. File paths themselves are
+// checked with the strict, short, e-mail and path rules. It fails closed: a
+// file that cannot be read, or that holds a NUL byte without a binary
+// extension, is a finding.
+//
+// Usage: node tools/f7/check.mjs [paths...]   (default: every tracked file)
+// Exit 1 and one line per hit (file:line, class, the matched text) on failure.
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
