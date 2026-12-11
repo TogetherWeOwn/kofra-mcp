@@ -116,10 +116,10 @@ describe.skipIf(process.platform === 'win32')('scripts/setup-worktree.ts', () =>
 		// TERM or when its shell is gone. A background child keeps the install output open after that.
 		const { dir, worktree, args, env } = setupFixture(
 			[
-				'echo installing',
 				'vp=$$',
 				'(while kill -0 $vp 2>/dev/null; do sleep 0.05; done; sleep 0.2; touch installer-gone) &',
 				"trap 'exit 143' TERM",
+				'echo installing',
 				'for i in $(seq 100); do kill -0 $PPID 2>/dev/null || break; sleep 0.05; done',
 				''
 			].join('\n')

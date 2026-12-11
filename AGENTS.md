@@ -116,7 +116,7 @@ When a mistake repeats, add its rule here and enforce it as high as it goes: arc
 | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | Generated content matches `content/` and the generator                                    | `node tools/generate.mjs --check`, in `vp run build` and `check:changed`    |
 | Guide links name a bundled page and heading; backticked field paths exist in the contract | `generate --check`                                                          |
-| Public files contain no F7 term                                                           | `vp run f7`, in CI and `check:changed`                                      |
+| Tracked files outside F7's skip list contain no F7 term                                   | `vp run f7`, in CI and `check:changed`                                      |
 | Workspace output schemas have the SDK response's field names                              | `tsc`, through `parse()` in `src/management.ts`                             |
 | No `any`; suppressions give a reason                                                      | lint: `typescript/no-explicit-any`, `kofra/require-suppression-reason`      |
 | Unit tests use no wall clock, real-time wait, polling loop or test-in-a-loop              | lint: the `kofra/*` test rules (off in `e2e/`, which drives real processes) |
