@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, posix, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripControls } from '../src/sanitize.ts';
 import { tokenize } from '../src/tokenize.ts';
@@ -379,6 +379,64 @@ export function unsanitisedStrings(bundle) {
 	return bad;
 }
 
+const anchorOf = (heading) =>
+	heading
+		.trim()
+		.toLowerCase()
+		.replace(/[^\p{L}\p{N} -]/gu, '')
+		.replaceAll(' ', '-');
+
+export function brokenReferences(pages, doc) {
+	const fieldsOf = (node) => {
+		const schema = resolveRef(doc, node) ?? {};
+		return Object.assign(
+			{},
+			schema.items && fieldsOf(schema.items),
+			schema.properties,
+			...['allOf', 'anyOf', 'oneOf'].flatMap((k) => (schema[k] ?? []).map(fieldsOf))
+		);
+	};
+	const fields = new Map();
+	for (const schema of Object.values(doc.components?.schemas ?? {}))
+		for (const [name, value] of Object.entries(fieldsOf(schema)))
+			fields.set(name, [...(fields.get(name) ?? []), value]);
+	const headings = new Map(
+		pages.map(({ slug, text }) => [
+			slug,
+			new Set(
+				[...text.replace(/```[\s\S]*?```/g, '').matchAll(/^#{1,6} (.+)$/gm)].map((m) =>
+					anchorOf(m[1])
+				)
+			)
+		])
+	);
+	const broken = [];
+	for (const { slug, text } of pages) {
+		for (const [, href] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+			const absolute = href.startsWith(`${PUBLIC_BASE}/docs/`);
+			if (!absolute && /^[a-z]+:/.test(href)) continue;
+			const target = absolute
+				? href.slice(`${PUBLIC_BASE}/docs/`.length)
+				: posix.join(posix.dirname(slug), href);
+			const [path, fragment] = target.split('#');
+			const anchors = headings.get(path ? path.replace(/\.md$/, '') : slug);
+			if (!anchors) broken.push(`${slug}.md links to ${href}, which is not a bundled page`);
+			else if (fragment && !anchors.has(fragment))
+				broken.push(`${slug}.md links to ${href}, which names no heading on that page`);
+		}
+		// api/ and errors/ pages name operation IDs and event types the same way.
+		if (slug.includes('/')) continue;
+		for (const [, path] of text.matchAll(/`([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+)`/g)) {
+			const [head, ...rest] = path.split('.');
+			const roots = fields.get(head);
+			const resolves = (root) => rest.reduce((node, key) => node && fieldsOf(node)[key], root);
+			if (roots && !roots.some(resolves))
+				broken.push(`${slug}.md names \`${path}\`, which is not a field in content/openapi.json`);
+		}
+	}
+	return broken;
+}
+
 export function generate({ check }) {
 	const doc = readJson(join(CONTENT_DIR, 'openapi.json'));
 	const errors = readJson(join(CONTENT_DIR, 'errors.json')).errors;
@@ -418,6 +476,8 @@ export function generate({ check }) {
 		throw new Error(
 			`content has control, escape or invisible characters in: ${unsanitised.join(', ')}`
 		);
+	const broken = brokenReferences(pages, doc);
+	if (broken.length) throw new Error(`content/docs has broken references:\n${broken.join('\n')}`);
 	outputs.set(join(ROOT, 'generated', 'content.json'), `${JSON.stringify(bundle)}\n`);
 	outputs.set(join(ROOT, 'discovery', 'llms.txt'), bundle.discovery.llmsTxt);
 	outputs.set(join(ROOT, 'discovery', 'robots.txt'), ROBOTS);

@@ -1,6 +1,6 @@
 import { parsers } from 'prettier/plugins/markdown';
 import { describe, expect, it } from 'vitest';
-import { operationPage } from '../tools/generate.mjs';
+import { brokenReferences, operationPage } from '../tools/generate.mjs';
 
 type MarkdownNode = { type: string; value?: string; children?: MarkdownNode[] };
 
@@ -47,5 +47,30 @@ describe('generated Markdown table cells', () => {
 				children: [{ type: 'text', value: 'bold' }]
 			});
 		}
+	});
+});
+
+describe('guide references', () => {
+	it('reports links to missing pages or headings and fields not in the contract', () => {
+		const doc = {
+			components: {
+				schemas: {
+					Usage: { properties: { upload_24h: { $ref: '#/components/schemas/Upload' } } },
+					Upload: { properties: { used_bytes: { type: 'integer' } } }
+				}
+			}
+		};
+		const pages = [
+			{
+				slug: 'guide',
+				text: '# Guide\n\n[a](other.md#first-step) [b](other.md#gone) [c](missing.md)\n\n`upload_24h.used_bytes` `upload_24h.measured`'
+			},
+			{ slug: 'other', text: '# Other\n\n## First step\n' }
+		];
+		expect(brokenReferences(pages, doc)).toEqual([
+			'guide.md links to other.md#gone, which names no heading on that page',
+			'guide.md links to missing.md, which is not a bundled page',
+			'guide.md names `upload_24h.measured`, which is not a field in content/openapi.json'
+		]);
 	});
 });
