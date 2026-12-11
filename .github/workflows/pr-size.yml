@@ -146,6 +146,7 @@ jobs:
             const headTrackingRef = `refs/remotes/pr-size/${issueNumber}`;
             const managedLabels = JSON.parse(process.env.PR_SIZE_LABELS_JSON ?? "[]");
             const managedLabelNames = new Set(managedLabels.map((label) => label.name));
+            // Keep this aligned with the repo's test entrypoints and test-only support files.
             const testExcludePathspecs = [
               ":(glob,exclude)**/__tests__/**",
               ":(glob,exclude)**/test/**",

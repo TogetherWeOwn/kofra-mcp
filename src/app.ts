@@ -187,6 +187,7 @@ function versionId(env: unknown): string | undefined {
 	return typeof id === 'string' && /^[0-9a-f-]{1,64}$/.test(id) ? id : undefined;
 }
 
+/** Copy potentially immutable handler headers once, keeping the original body stream. */
 function finalizeResponse(
 	{ response, mcpOrigin }: RouteReply,
 	requestId: string,

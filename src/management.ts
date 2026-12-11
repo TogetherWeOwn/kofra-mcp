@@ -32,6 +32,7 @@ export function bearerToken(request?: Request): string | undefined {
 	return parseToken(header?.match(/^Bearer +([^ ]+)$/i)?.[1]);
 }
 
+// Keep the SDK's manual redirect mode. Workerd supports manual and follow.
 export async function boundedApiResponse(response: Response): Promise<Response> {
 	if (!response.body) return response;
 	let bytes = 0;

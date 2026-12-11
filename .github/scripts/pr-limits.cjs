@@ -68,6 +68,8 @@ const AUTHOR_OPEN_PRS_QUERY = `
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// GitHub answers a heavy list request with a 502 now and then, and one of those must not end the
+// run. Only reads go through here: repeating a read is safe, repeating a comment is not.
 async function read(github, query, variables) {
   for (let attempt = 1; ; attempt += 1) {
     try {

@@ -79,6 +79,7 @@ export async function withRequestTelemetry(
 	try {
 		const record = ctx.exports?.RequestLog;
 		if (record) {
+			// RPC log metadata has no incoming URL. Keep logging failures off the request path.
 			ctx.waitUntil(
 				record.write({ requestId, method, route, status: response.status }).catch(() => {})
 			);

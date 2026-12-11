@@ -41,6 +41,10 @@ export async function readCapped(response) {
 	return new TextDecoder().decode(data);
 }
 
+/**
+ * Reads the JSON-RPC response with the given id from a JSON or SSE answer. SSE events are
+ * parsed as they arrive (data lines joined), so a stream left open after the reply is fine.
+ */
 export async function readMcpReply(response, id) {
 	if (!(response.headers.get('Content-Type') ?? '').startsWith('text/event-stream')) {
 		return JSON.parse((await readCapped(response)) || 'null');
@@ -63,6 +67,7 @@ export async function readMcpReply(response, id) {
 			if (afterCR && chunk.startsWith('\n')) chunk = chunk.slice(1);
 			if (chunk) afterCR = chunk.endsWith('\r');
 			let text = buffer + chunk.replace(/\r\n?/g, '\n');
+			// Dispatch only events completed by a blank line.
 			let end;
 			while ((end = text.indexOf('\n\n')) >= 0) {
 				const event = text.slice(0, end);

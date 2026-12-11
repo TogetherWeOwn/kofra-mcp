@@ -41,7 +41,7 @@ if (!projectRoot) {
   throw new Error("T3CODE_PROJECT_ROOT is not set. Run this through the t3.json setup action.");
 }
 
-// Use the shell for Windows vp shims.
+// Use the shell for Windows vp shims. Unattended installs need closed stdin so other prompts fail.
 const install = NodeChildProcess.spawn("vp i --frozen-lockfile", {
   cwd: worktree,
   shell: true,
@@ -68,6 +68,8 @@ if (installStatus !== 0 || cancelSignal) {
   process.exit(installStatus || 1);
 }
 
+// pnpm cannot clone or hardlink across filesystems, so a store on another
+// device silently turns every worktree install into a full copy.
 const storeDir: unknown = JSON.parse(
   NodeFS.readFileSync(NodePath.join(worktree, "node_modules", ".modules.yaml"), "utf8"),
 ).storeDir;

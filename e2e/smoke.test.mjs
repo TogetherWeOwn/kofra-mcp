@@ -20,6 +20,7 @@ function freePort() {
 	});
 }
 
+/** The parent environment without any Cloudflare credentials. */
 function localEnv() {
 	const env = {};
 	for (const [k, v] of Object.entries(process.env))

@@ -78,6 +78,8 @@ jobs:
     outputs:
       numbers: ${{ steps.list.outputs.numbers }}
     steps:
+      # The issues endpoint is paginated by gh, so there is no listing cap. Pull
+      # requests appear there with a `pull_request` key.
       - name: List closed PRs labeled preview
         id: list
         env:
@@ -116,6 +118,9 @@ jobs:
       STAGE: pr-${{ matrix.number }}
       WRANGLER_SEND_METRICS: "false"
     steps:
+      # The lock above is taken before this runs, so the state read here is
+      # current. An open PR, including one reopened since the listing, is left
+      # alone. GitHub reports merged PRs as MERGED, so anything not OPEN counts.
       - name: Confirm the PR is not open
         id: eligible
         run: |

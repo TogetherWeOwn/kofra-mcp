@@ -56,6 +56,7 @@ jobs:
         env:
           DISPATCH_CHANNEL: ${{ inputs.channel }}
         with:
+          # Every call here is a read; retry GitHub's transient 5xx and dropped connections.
           retries: 3
           script: |
             const {
@@ -201,6 +202,8 @@ jobs:
           vp run typecheck
           vp run f7
 
+  # Keep tests on their own runner, running the same commands as CI (test in
+  # ci.yml). Keep the two in sync.
   test:
     name: Release tests
     needs: [preflight]
@@ -282,6 +285,9 @@ jobs:
           make_latest: ${{ needs.preflight.outputs.make_latest }}
           token: ${{ github.token }}
 
+      # The action keeps a stable release a draft until its assets finish uploading, but publishes a
+      # prerelease first. Consumers react as soon as they see a release, so a prerelease also goes
+      # public only once every asset is attached. Previews stay drafts, because a draft has no git tag.
       - name: Publish prerelease
         if: needs.preflight.outputs.is_prerelease == 'true' && needs.preflight.outputs.release_channel != 'preview'
         env:

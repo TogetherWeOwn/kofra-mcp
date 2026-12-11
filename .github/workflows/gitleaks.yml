@@ -1,5 +1,8 @@
 name: gitleaks
 
+# Uses the gitleaks binary directly (the gitleaks-action wrapper needs a paid
+# licence for organizations), pinned by SHA-256.
+
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
