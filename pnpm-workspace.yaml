@@ -1,9 +1,6 @@
 packages:
   - oxlint-plugin-kofra
 
-# Successor to onlyBuiltDependencies/ignoredBuiltDependencies (pnpm 11+).
-# true = allowed to run build scripts; false mirrors the pnpm 10 behavior
-# where anything outside onlyBuiltDependencies was silently not built.
 allowBuilds:
   esbuild: true
   workerd: true
@@ -22,6 +19,4 @@ overrides:
   # vp test supplies vitest; a second copy breaks @effect/vitest in the oxlint plugin tests.
   "@effect/vitest>vitest": "-"
 
-# Unmet peers fail resolution, so a pin outside a dependency's peer range is
-# caught when the lockfile changes instead of scrolling past as a warning.
 strictPeerDependencies: true

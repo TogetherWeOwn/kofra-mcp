@@ -1,15 +1,9 @@
 #!/usr/bin/env node
-// Copies the contract, error pages and TypeScript SDK from kofra-api, records
-// the source commit, then regenerates the documentation bundle.
-//
-// Usage: node tools/sync-content.mjs <path to a kofra-api checkout>
-//
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { CONTENT_DIR, generate, readText } from './generate.mjs';
 
-/** Copies a text file with LF line endings, whatever the source checkout used. */
 const copyText = (from, to) => writeFileSync(to, readText(from));
 
 function fail(message) {
@@ -33,7 +27,6 @@ for (const f of sdkFiles) {
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const sha = git('rev-parse', 'HEAD');
 if (!/^[0-9a-f]{40}$/.test(sha)) fail('could not read the kofra-api commit');
-// Do not attribute bytes from a dirty tree to the recorded commit.
 if (git('status', '--porcelain', '--', 'generated', sdk)) {
 	fail('commit or stash kofra-api contract and SDK changes before syncing');
 }

@@ -1,5 +1,3 @@
-// Runs the checks a change needs instead of all of them. Base: merge-base with origin/main.
-// @effect-diagnostics nodeBuiltinImport:off - standalone Node tooling runs before workspace dependencies resolve.
 import * as NodeChildProcess from "node:child_process";
 
 import { vitePlusCommand } from "./check-changed-command.ts";

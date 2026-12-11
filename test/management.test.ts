@@ -246,7 +246,6 @@ describe('management tool execution', () => {
 			expect(readOnly).toContain(
 				'(often a payment); writes work again as soon as the account is active. If the reason is a payment, anyone who can manage billing, or a workspace Owner, can settle it in Billing at https://console.kofra.app/billing. For plans and billing steps, call docs_read with slug storage-plans.'
 			);
-			// The billing step comes before the request ID suffix.
 			expect(readOnly.endsWith(`slug storage-plans. Kofra request ID: ${ID}.`)).toBe(true);
 			expect(readOnly).not.toContain(TOKEN);
 			const limit = await create();
@@ -596,7 +595,6 @@ describe('deployment API origin', () => {
 			{ KOFRA_API_ORIGIN: 'https://example.com' }
 		);
 		expect(response.status).toBe(503);
-		// An allowed browser origin can read the refusal.
 		expect(response.headers.get('Access-Control-Allow-Origin')).toBe('https://console.kofra.app');
 		await response.body?.cancel();
 		expect(requests).toEqual([]);

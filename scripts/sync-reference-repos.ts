@@ -1,6 +1,3 @@
-// Clones the reference repositories listed in lib/reference-repos.ts into .repos/ (gitignored),
-// so agents read real source instead of guessing at a library's API.
-// @effect-diagnostics nodeBuiltinImport:off - standalone Node tooling.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 

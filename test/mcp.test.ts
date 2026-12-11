@@ -52,7 +52,6 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 				maximum: MAX_RESULTS
 			});
 			expect(read?.inputSchema.required).toEqual(['slug']);
-			// The same list twice: nothing in it depends on the request.
 			expect((await client.listTools()).tools).toEqual(tools);
 		});
 
@@ -215,7 +214,6 @@ for (const era of ['modern', 'legacy'] as Era[]) {
 			expect(text).toMatch(/^# Bucket not found\n/);
 			expect(text).toContain('Code: `bucket_not_found`');
 			expect(r.content[0]?.text).toBe(text);
-			// A trailing ".md" is accepted, as in the page URLs.
 			const md = await tool('docs_read', { slug: 'errors/bucket_not_found.md' });
 			expect(md.structuredContent?.slug).toBe('errors/bucket_not_found');
 		});

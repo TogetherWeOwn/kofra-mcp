@@ -1,6 +1,3 @@
-// Workflow safety rules, checked on every pull request (node --test, no dependencies).
-// Generic form of the template repo's workflow-credentials.test.cjs: a reviewer
-// cannot reliably spot these mistakes in YAML, so a test does it.
 const assert = require("node:assert/strict");
 const { readdirSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
@@ -9,7 +6,6 @@ const { test } = require("node:test");
 const dir = join(__dirname, "..", "workflows");
 const workflows = readdirSync(dir)
   .filter((f) => /\.ya?ml$/.test(f))
-  // Comment lines are dropped so prose such as "reach secrets." is not read as code.
   .map((f) => ({
     file: f,
     text: readFileSync(join(dir, f), "utf8").replace(/^\s*#.*\n/gm, ""),
@@ -38,7 +34,6 @@ for (const { file, text } of workflows) {
   test(`${file}: third-party actions are pinned to a full commit SHA`, () => {
     for (const m of text.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)) {
       const ref = m[1];
-      // ./ and $/ are actions in this repository; $/ reads them at the workflow's own commit.
       if (ref.startsWith("./") || ref.startsWith("$/") || ref.startsWith("docker://")) continue;
       assert.match(ref, /@[0-9a-f]{40}$/, `${ref} is not pinned to a commit SHA`);
     }
@@ -55,7 +50,7 @@ for (const { file, text } of workflows) {
     const top = text.split(/^jobs:\n/m)[0];
     assert.doesNotMatch(top, /secrets\./, "workflow-level env holds a secret");
     for (const [name, block] of Object.entries(jobs(text))) {
-      if (/^ {4}uses: /m.test(block)) continue; // reusable workflow call passes secrets: explicitly
+      if (/^ {4}uses: /m.test(block)) continue;
       const env = /^ {4}env:\n((?: {6}.*\n)*)/m.exec(header(block))?.[1] ?? "";
       assert.doesNotMatch(env, /secrets\./, `${name} puts a secret in job-level env`);
     }
@@ -76,8 +71,51 @@ for (const { file, text } of workflows) {
         "pull_request_target runs with secrets; checking out the PR head runs untrusted code with them",
       );
     });
+
+    test(`${file}: pull_request_target never installs or runs project code`, () => {
+      assert.ok(
+        !runsProjectCode(text),
+        "pull_request_target runs with secrets; read the PR only as git data, never install or run it",
+      );
+    });
   }
 }
+
+const workflow = (file) => workflows.find((w) => w.file === file).text;
+const condition = (block) => /^ {4}if: (?:>-\n)?([\s\S]*?)^ {4}\w/m.exec(block)?.[1] ?? "";
+
+test("the ruleset's required check needs every other CI job", () => {
+  const ruleset = require("../ruleset.default-branch.json");
+  const required = ruleset.rules
+    .flatMap((rule) => rule.parameters?.required_status_checks ?? [])
+    .map((check) => check.context);
+  const { check, ...rest } = jobs(workflow("ci.yml"));
+  assert.ok(check, "ci.yml has no `check` job");
+  assert.deepEqual(
+    required,
+    [/^ {4}name: (.+)$/m.exec(check)?.[1]],
+    "rename the ruleset with the job",
+  );
+  const needs = /^ {4}needs: \[(.*)\]$/m.exec(check)?.[1].split(/,\s*/) ?? [];
+  assert.deepEqual(
+    needs.toSorted(),
+    Object.keys(rest).toSorted(),
+    "add every CI job to check.needs",
+  );
+});
+
+test("production deploys only from main", () => {
+  const { deploy_production } = jobs(workflow("deploy-production.yml"));
+  assert.match(condition(deploy_production), /github\.ref == 'refs\/heads\/main'/);
+});
+
+test("previews, which run PR code with staging secrets, run only for same-repository PRs", () => {
+  const { deploy_preview } = jobs(workflow("mcp-preview.yml"));
+  assert.match(
+    condition(deploy_preview),
+    /github\.event\.pull_request\.head\.repo\.full_name == github\.repository &&/,
+  );
+});
 
 test("every job that checks out code does not keep the token unless it pushes", () => {
   for (const { file, text } of workflows) {

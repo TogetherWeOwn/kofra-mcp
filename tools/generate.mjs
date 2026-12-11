@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// Builds everything derived from content/:
-//
-//   content/docs/api/*.md          one reference page per API operation, from
-//                                  content/openapi.json and content/errors.json
-//   generated/content.json         the pages, the search index, the contract and
-//                                  the error catalogue, bundled into the Worker
-//   discovery/llms.txt             Markdown links to every docs page
-//   discovery/robots.txt           disallow everything (pre-launch)
-//   discovery/.well-known/mcp.json the MCP endpoints of this host
-//
-// Usage: node tools/generate.mjs [--check]
-// --check writes nothing and exits 1 when any output is missing, stale or
-// extra (CI runs this so a hand edit or a forgotten regeneration fails).
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,23 +10,12 @@ export const CONTENT_DIR = join(ROOT, 'content');
 const DOCS_DIR = join(CONTENT_DIR, 'docs');
 const API_DIR = join(DOCS_DIR, 'api');
 
-/** Production origin of this server. The Worker swaps it for the request origin. */
 export const PUBLIC_BASE = 'https://mcp.kofra.app';
 const API_BASE_FALLBACK = 'https://api.kofra.app';
 
-// BM25 over title, slug and body. Title and slug words count extra so that a
-// page about a thing outranks pages that mention it.
 const TITLE_WEIGHT = 3;
 const SLUG_WEIGHT = 2;
 
-/**
- * Reads a text file with LF line endings, whatever the checkout used (for
- * example core.autocrlf on Windows), so the bundle and --check do not depend
- * on it. A carriage return not followed by a newline (a lone CR, or the stray
- * one in CR CR LF after a doubled conversion) is refused before normalising,
- * so it can never turn into an accepted line break.
- */
-/** readText's refusal of a stray carriage return; other errors are I/O. */
 export class StrayCarriageReturnError extends Error {}
 
 export function readText(p) {
@@ -52,9 +28,6 @@ export function readText(p) {
 	return raw.replace(/\r\n/g, '\n');
 }
 const readJson = (p) => JSON.parse(readText(p));
-
-// ---------------------------------------------------------------------------
-// API reference pages
 
 function resolveRef(doc, node) {
 	let n = node;
@@ -92,7 +65,6 @@ const escapePipes = (s) => s.replaceAll('|', '\\|');
 const textCell = (s) => escapePipes(cellLine(s).replaceAll('\\', '\\\\'));
 // Code spans treat source backslashes literally; only add table pipe escapes.
 const codeCell = (s) => escapePipes(cellLine(s));
-// Consume existing escape pairs before matching bare pipes so Markdown stays intact.
 const markdownCell = (s) =>
 	cellLine(s).replace(/\\.|\|/g, (token) => (token === '|' ? '\\|' : token));
 
@@ -118,7 +90,6 @@ function curlExample(doc, base, method, path, op, params) {
 		if (p.in === 'path') {
 			url = url.replace(`{${p.name}}`, encodeURIComponent(String(paramExample(doc, p))));
 		} else if (p.in === 'query' && p.name === 'dry_run') {
-			// The runnable example of a destructive operation only plans the change.
 			query.push('dry_run=true');
 		} else if (p.in === 'query' && p.required) {
 			query.push(`${encodeURIComponent(p.name)}=${encodeURIComponent(paramExample(doc, p))}`);
@@ -153,7 +124,6 @@ export function operationPage(doc, errorsByCode, base, path, method, op, pathPar
 		);
 	}
 	const scopes = (op['x-kofra-scopes'] ?? []).map((s) => `\`${s}\``).join(', ') || 'none';
-	// Most descriptions end with their own "Scopes:" line; do not repeat it.
 	const scopeNote = /^Scopes:/m.test(op.description ?? '') ? '' : ` Scopes: ${scopes}.`;
 	out.push(`Operation \`${op.operationId}\`: \`${M} ${path}\`.${scopeNote}`, '');
 	if (op.description) out.push(op.description.trim(), '');
@@ -257,9 +227,6 @@ function apiPages(doc, errors) {
 	return pages;
 }
 
-// ---------------------------------------------------------------------------
-// Pages, descriptions and the search index
-
 function walk(dir) {
 	const out = [];
 	for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -276,7 +243,6 @@ function titleOf(slug, text) {
 	return m[1].trim();
 }
 
-/** First prose paragraph after the title, as one line. */
 function firstParagraph(text) {
 	const blocks = text.split(/\n\s*\n/).map((b) => b.trim());
 	for (const b of blocks) {
@@ -323,9 +289,6 @@ function buildIndex(pages) {
 	const avg = lengths.reduce((a, b) => a + b, 0) / Math.max(1, lengths.length);
 	return { avgLength: Math.round(avg * 1000) / 1000, lengths, postings: sorted };
 }
-
-// ---------------------------------------------------------------------------
-// Discovery files
 
 const GROUPS = [
 	{ heading: 'Guides', match: (slug) => !slug.includes('/') },
@@ -386,8 +349,6 @@ function mcpJson() {
 
 const ROBOTS = 'User-agent: *\nDisallow: /\n';
 
-// ---------------------------------------------------------------------------
-
 function readSource() {
 	const text = readText(join(CONTENT_DIR, 'SOURCE'));
 	const m = text.match(/^commit=([0-9a-f]{40})$/m);
@@ -395,20 +356,8 @@ function readSource() {
 	return m[1];
 }
 
-/**
- * Regenerates every derived file. With check true nothing is written and the
- * differences are returned instead.
- */
-/**
- * Every string a client can receive must already be in its sanitised form, so
- * structured fields (docs_read structuredContent, resources/read and
- * resources/list, GET /docs/<slug>.md) never carry control, escape or
- * invisible characters. Returns the path of each string that would change.
- */
 export function unsanitisedStrings(bundle) {
 	const bad = [];
-	// CRLF counts as a plain line break here (stripControls turns it into LF);
-	// any other control character, a lone CR included, is still reported.
 	const dirty = (s) => typeof s === 'string' && stripControls(s) !== s.replace(/\r\n/g, '\n');
 	const walkValue = (value, path) => {
 		if (typeof value === 'string') {
@@ -443,8 +392,6 @@ export function generate({ check }) {
 	const outputs = new Map();
 	for (const [name, text] of apiPages(doc, errors)) outputs.set(join(API_DIR, name), text);
 
-	// Pages: the hand-written ones and the copied error pages on disk, plus
-	// the API pages from memory (so --check sees what would be written).
 	const onDisk = walk(DOCS_DIR).filter((p) => !p.startsWith(API_DIR + '/'));
 	const sources = new Map(onDisk.map((p) => [p, readText(p)]));
 	for (const [p, text] of outputs) sources.set(p, text);
@@ -477,8 +424,6 @@ export function generate({ check }) {
 	outputs.set(join(ROOT, 'discovery', '.well-known', 'mcp.json'), bundle.discovery.mcpJson);
 
 	const problems = [];
-	// Write mode touches only what differs: extra pages are removed, and only
-	// missing, malformed or stale outputs are written.
 	const extra = [];
 	const changed = [];
 	const existingApi = existsSync(API_DIR) ? walk(API_DIR) : [];
@@ -488,10 +433,6 @@ export function generate({ check }) {
 			problems.push(`extra: ${relative(ROOT, p)}`);
 		}
 	}
-	// Existing outputs are only compared, never trusted: one that readText
-	// refuses for a stray carriage return is reported as malformed, so --check
-	// fails on it and write mode simply replaces it. Any other read error (an
-	// unreadable file) is thrown here, before anything is written.
 	for (const [p, text] of outputs) {
 		if (!existsSync(p)) {
 			changed.push(p);
@@ -515,7 +456,7 @@ export function generate({ check }) {
 	if (!check) {
 		for (const p of extra) rmSync(p, { force: true });
 		// Replace by unlinking first, so a read-only output in a writable
-		// directory is replaced like the old remove-and-rewrite did.
+		// directory is replaced.
 		for (const p of changed) {
 			mkdirSync(dirname(p), { recursive: true });
 			rmSync(p, { force: true });

@@ -1,5 +1,3 @@
-"""Reap disposable Workers whose PR closed, or that exceeded their lifetime."""
-
 import datetime as dt
 import json
 import os

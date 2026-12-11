@@ -1,9 +1,3 @@
-// Deploy steps for the production and preview workflows: `deploy` uploads the
-// CI bundle in release-bundle/ and, for production, attaches the release hostname as a
-// Workers Custom Domain; `smoke` checks the public routes anonymously and the
-// workspace endpoint through a temporary Worker with a private binding.
-// TARGET=preview (with STAGE=pr-<n>) deploys the pull request's own test Worker,
-// `ts-kofra-mcp-pr<n>`, on workers.dev only; `destroy` removes it.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
@@ -33,17 +27,14 @@ import {
 
 const PRODUCTION_HOST = 'mcp.kofra.app';
 const PRODUCTION = { worker: 'kofra-mcp-docs', api: 'https://api.kofra.app' };
-/** A preview Worker talks to the staging API and never owns a custom domain. */
 const PREVIEW_API = 'https://api-staging.kofra.app';
 const ZONE = 'kofra.app';
 const BUNDLE = 'release-bundle';
-/** The test Worker name of a preview stage (`pr-<n>`). */
 export function previewWorker(stage) {
 	check(/^pr-[1-9][0-9]{0,8}$/.test(stage ?? ''), 'Missing or invalid STAGE');
 	return `ts-kofra-mcp-${stage.replace('-', '')}`;
 }
 
-/** The release target, its Worker, API origin and hostname. */
 export function releaseSettings(env) {
 	const target = env.TARGET;
 	check(target === 'production' || target === 'preview', 'Invalid release target');
@@ -59,7 +50,6 @@ export function releaseSettings(env) {
 	return { target, host, ...PRODUCTION };
 }
 
-/** Removes JSONC comments and trailing commas outside strings. */
 export function parseJsonc(text) {
 	let out = '';
 	for (let i = 0; i < text.length; i++) {
@@ -79,7 +69,6 @@ export function parseJsonc(text) {
 	return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
 }
 
-/** The Wrangler configuration that uploads the CI bundle unchanged. */
 export function releaseConfig(source, settings, files) {
 	const content = files.filter((name) => /^[0-9a-f]{40}-content\.json$/.test(name));
 	check(files.includes('index.js') && content.length === 1, 'The release bundle is incomplete');
@@ -249,7 +238,6 @@ async function deploy(env) {
 				attached[0].previews_enabled === false,
 			'The Custom Domain readback did not show the release Worker without previews'
 		);
-		// Check for a route added during deployment before probing the public hostname.
 		await checkRoutes();
 		const subdomain = await api(
 			`/accounts/${account}/workers/scripts/${settings.worker}/subdomain`
@@ -265,7 +253,6 @@ async function deploy(env) {
 	if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `version=${version}\n`);
 }
 
-/** The version ID from Wrangler's structured output (one JSON entry per line). */
 export function deployedVersion(output) {
 	const ids = output
 		.split('\n')
@@ -276,7 +263,6 @@ export function deployedVersion(output) {
 	return ids.length === 1 && VERSION_ID.test(ids[0]) ? ids[0] : undefined;
 }
 
-/** Whether a Workers Route pattern (`host/path`, optional leading `*`) can match the host. */
 export function routeMatchesHost(pattern, host) {
 	const hostPart = String(pattern)
 		.replace(/^https?:\/\//i, '')
@@ -286,7 +272,6 @@ export function routeMatchesHost(pattern, host) {
 	return hostPart === host;
 }
 
-/** The workers.dev address of a preview Worker. */
 async function previewHost(env, worker) {
 	const { subdomain } = await cloudflareApi(env)(
 		`/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/subdomain`
@@ -298,7 +283,6 @@ async function previewHost(env, worker) {
 	return `${worker}.${subdomain}.workers.dev`;
 }
 
-/** Deletes the preview Worker of STAGE; a Worker that is already gone counts as done. */
 export async function destroyPreview(env) {
 	const settings = releaseSettings({ ...env, TARGET: 'preview' });
 	const api = cloudflareApi(env);
@@ -310,7 +294,6 @@ export async function destroyPreview(env) {
 			}
 		);
 	} catch (error) {
-		// Already gone (never deployed, or swept): nothing left to remove.
 		if (!(error instanceof ReleaseError && error.message.includes('HTTP 404'))) throw error;
 	}
 	console.log(`${settings.worker} is removed.`);
@@ -337,9 +320,7 @@ export async function smokePublic({ base, version, waitMs = 480_000 }, fetch = g
 			const ready = index.status === 200 && fromRelease(index, version);
 			const text = await readCapped(index);
 			if (ready && text.includes('Workspace MCP: /mcp')) break;
-		} catch {
-			// Not reachable yet.
-		}
+		} catch {}
 		check(Date.now() < deadline, `${new URL(base).hostname} did not start serving the Worker`);
 		await delay(10_000);
 	}

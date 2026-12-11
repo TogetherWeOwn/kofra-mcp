@@ -27,7 +27,6 @@ describe('generated Markdown table cells', () => {
 			},
 			[]
 		);
-		// The Markdown parser needs the dialect, not Prettier's printer settings.
 		const { parse } = parsers.markdown;
 		const tree: MarkdownNode = await parse(page, { parser: 'markdown' } as Parameters<
 			typeof parse

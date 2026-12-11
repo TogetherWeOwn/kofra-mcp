@@ -74,14 +74,11 @@ export async function withRequestTelemetry(
 	const method = methods.has(request.method) ? request.method : 'OTHER';
 	try {
 		scrubIngressSpan(ctx.tracing?.getActiveSpan(), requestId, method, route);
-	} catch {
-		// A runtime telemetry error must not throw an HTTP exception with ingress metadata.
-	}
+	} catch {}
 	const response = await respond(requestId);
 	try {
 		const record = ctx.exports?.RequestLog;
 		if (record) {
-			// RPC log metadata has no incoming URL. Keep logging failures off the request path.
 			ctx.waitUntil(
 				record.write({ requestId, method, route, status: response.status }).catch(() => {})
 			);

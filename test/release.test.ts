@@ -31,7 +31,6 @@ afterEach(() => {
 	served = VERSION;
 });
 
-/** The staging API as the canary sees it: a read-only token on an empty fixture. */
 function stagingApi(info: Record<string, unknown>) {
 	const seen: string[] = [];
 	vi.stubGlobal(
@@ -397,7 +396,6 @@ describe('MCP reply reader', () => {
 			new ReadableStream({
 				start(controller) {
 					for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
-					// Left open: the reader must stop at the matching reply.
 				}
 			}),
 			{ headers: { 'Content-Type': 'text/event-stream' } }

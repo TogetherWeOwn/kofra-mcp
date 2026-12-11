@@ -1,6 +1,3 @@
-// End-to-end smoke test: starts the Worker with `wrangler dev` (local mode, no
-// Cloudflare account, no metrics) and talks to it over real HTTP with the MCP
-// SDK client, in both protocol eras. Run with `pnpm run test:e2e`.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { after, before, describe, it } from 'node:test';
@@ -23,7 +20,6 @@ function freePort() {
 	});
 }
 
-/** The parent environment without any Cloudflare credentials. */
 function localEnv() {
 	const env = {};
 	for (const [k, v] of Object.entries(process.env))
@@ -42,9 +38,7 @@ async function waitReady() {
 		try {
 			const res = await fetch(`${base}/robots.txt`);
 			if (res.ok) return;
-		} catch {
-			// not listening yet
-		}
+		} catch {}
 		await new Promise((r) => setTimeout(r, 250));
 	}
 	throw new Error(`wrangler dev was not ready in ${READY_TIMEOUT_MS} ms:\n${devLog}`);
@@ -87,7 +81,6 @@ function assertNoindex(res, what) {
 	assert.equal(res.headers.get('x-robots-tag'), 'noindex', `${what}: X-Robots-Tag`);
 }
 
-/** A real SDK client over HTTP; every response it receives is checked for noindex. */
 async function connect(era, seen, authorization, route = '/docs') {
 	const client = new Client(
 		{ name: 'kofra-mcp-e2e', version: '0.0.0' },

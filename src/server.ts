@@ -15,17 +15,13 @@ import { cacheToolSchema } from './tool-schema';
 export const SERVER_NAME = 'kofra-docs';
 export const SERVER_VERSION = '0.1.0';
 
-/** Largest page text returned inline (1 MiB). */
 export const MAX_PAGE_BYTES = 1024 * 1024;
-/** Most search results returned in one call. */
 export const MAX_RESULTS = 20;
 const DEFAULT_RESULTS = 5;
 const DOC_URI_PREFIX = 'kofra://docs/';
 
-/** Public documentation: shared caches may keep it for an hour. */
 const PUBLIC_HOUR = { ttlMs: 60 * 60 * 1000, cacheScope: 'public' } as const;
 
-// Every tool only reads static, bundled documentation.
 const READ_ONLY = {
 	readOnlyHint: true,
 	destructiveHint: false,
@@ -33,7 +29,6 @@ const READ_ONLY = {
 	openWorldHint: false
 } as const;
 
-// Fixed texts. No request value is ever spliced into them.
 export const TEXT_UNKNOWN_SLUG =
 	'No documentation page matches this reference. Pass a slug or documentation URI returned by docs_search.';
 export const TEXT_FAILED = 'The documentation server could not complete this request.';
@@ -52,8 +47,6 @@ const MANAGEMENT_INSTRUCTIONS =
 	'For a read-only usage check, use whoami to verify the workspace and the usage:read scope, ' +
 	'then call usage_current for current limits or usage_get for an inclusive UTC date range.';
 
-// Tool descriptions are static and reviewed; nothing from a request or from
-// page content ever becomes part of one.
 const SEARCH_DESCRIPTION =
 	'Search the Kofra documentation: API conventions, the API reference (one page per operation, ' +
 	'each with a runnable curl example) and the error catalogue (one page per error code). ' +
@@ -126,7 +119,6 @@ function publicResource(
 	return { listing: { uri, name, ...metadata }, text };
 }
 
-// The catalogue is immutable for the lifetime of the Worker or stdio process.
 function preparePublicResources() {
 	const entries = [
 		...content.pages.map((page) =>
@@ -203,7 +195,6 @@ const failure = (text: string): CallToolResult => ({
 	isError: true
 });
 
-/** A fresh server for each HTTP request or local stdio connection. */
 export function createServer(workspace?: {
 	token: string;
 	origin: string;
@@ -223,7 +214,6 @@ export function createServer(workspace?: {
 		}
 	);
 
-	// Registration order is the tools/list order.
 	server.registerTool(
 		'docs_search',
 		{

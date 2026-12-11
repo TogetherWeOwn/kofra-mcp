@@ -1,9 +1,5 @@
 const fs = require("node:fs");
 
-// One entry per file that carries the release version; `kind` picks the one-line rewrite:
-// package-json (top-level "version"), cargo-toml ([package] or [workspace.package]), pyproject
-// ([project]), version-file (a plain VERSION file), lock-package (a package in Cargo.lock or uv.lock).
-// A project with no committed version (Go: the tag is the version) lists nothing.
 const RELEASE_VERSION_FILES = [];
 const VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/;
 
@@ -15,7 +11,6 @@ function replaceOnce(source, pattern, replacement, what) {
   return source.replace(pattern, replacement);
 }
 
-// Replaces the first `version = "..."` line below a TOML table header.
 function replaceTomlVersion(source, tables, version) {
   const lines = source.split("\n");
   let inTable = false;
@@ -32,7 +27,6 @@ function replaceTomlVersion(source, tables, version) {
   return next.join("\n");
 }
 
-// The block of one `[[package]]` entry in a lockfile.
 function replaceLockVersion(source, name, version) {
   const block = new RegExp(`(\\[\\[package\\]\\]\\nname = "${name}"\\nversion = ")[^"]*(")`, "g");
   return replaceOnce(source, block, `$1${version}$2`, `lockfile entry for ${name}`);
@@ -53,7 +47,6 @@ const REWRITERS = {
   "lock-package": (source, version, entry) => replaceLockVersion(source, entry.name, version),
 };
 
-// Replaces one string literal, so the result needs no formatter and no dependencies.
 function setReleaseVersion(source, version, entry) {
   if (!VERSION_PATTERN.test(version)) {
     throw new Error(`Invalid release version: '${version}'.`);

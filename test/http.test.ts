@@ -186,7 +186,6 @@ describe('HTTP routes', () => {
 			);
 			await res.body?.cancel();
 		}
-		// The list above covers successes, client errors and refusals.
 		expect([...statuses].filter((s) => s >= 400).length).toBeGreaterThanOrEqual(3);
 	});
 

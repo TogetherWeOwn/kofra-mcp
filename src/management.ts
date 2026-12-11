@@ -6,9 +6,7 @@ import { errorsByCode } from './content';
 import { stripControls } from './sanitize';
 import { cacheToolSchema } from './tool-schema';
 
-/** The production Kofra API, used when a deployment names no other. */
 export const API_ORIGIN = 'https://api.kofra.app';
-/** Origins a deployment may name in KOFRA_API_ORIGIN: production and the staging API. */
 const API_ORIGINS: ReadonlySet<string> = new Set([API_ORIGIN, 'https://api-staging.kofra.app']);
 const API_TIMEOUT_MS = 15_000;
 const MAX_API_BYTES = 2 * 1024 * 1024;
@@ -20,10 +18,6 @@ export function parseToken(value: string | null | undefined): string | undefined
 	if (value && value.length <= 512 && /^[A-Za-z0-9._~+/-]+=*$/.test(value)) return value;
 }
 
-/**
- * The Kofra API origin a Worker deployment names in KOFRA_API_ORIGIN:
- * production when unset, undefined when it names any other origin.
- */
 export function apiOrigin(env: unknown): string | undefined {
 	const value =
 		typeof env === 'object' && env !== null
@@ -38,8 +32,6 @@ export function bearerToken(request?: Request): string | undefined {
 	return parseToken(header?.match(/^Bearer +([^ ]+)$/i)?.[1]);
 }
 
-// Keep the SDK's manual redirect mode. Workerd supports manual and follow.
-// Every upstream response, including errors, has a fixed read budget.
 export async function boundedApiResponse(response: Response): Promise<Response> {
 	if (!response.body) return response;
 	let bytes = 0;
@@ -214,7 +206,6 @@ const fail = (text: string): CallToolResult => ({
 });
 const notConfirmed = () => fail('Set confirm to true only after the user approves this action.');
 
-/** Codes whose usual cause is an unpaid or lapsed plan, with the static next step. */
 const BILLING_NEXT_STEP: ReadonlyMap<string, string> = new Map([
 	[
 		'account_read_only',
@@ -227,8 +218,6 @@ const REQUEST_ID = /^req_[0-9a-hjkmnp-tv-z]{26}$/;
 
 function safeError(error: unknown, operation: 'read' | 'write'): CallToolResult {
 	const text = errorText(error, operation);
-	// The API's error hints ask callers to quote the request ID to support.
-	// Only an ID of the exact API shape is passed on.
 	if (error instanceof KofraError && REQUEST_ID.test(error.requestId))
 		return fail(`${text} Kofra request ID: ${error.requestId}.`);
 	return fail(text);
@@ -236,8 +225,6 @@ function safeError(error: unknown, operation: 'read' | 'write'): CallToolResult 
 
 function errorText(error: unknown, operation: 'read' | 'write'): string {
 	if (error instanceof KofraError) {
-		// Only use static catalogue data. Upstream bodies, headers, exceptions
-		// and request arguments can contain account data or credentials.
 		const entry = errorsByCode.get(error.code);
 		if (entry) {
 			const text = `${entry.code}: ${entry.title}. ${entry.hint}`;

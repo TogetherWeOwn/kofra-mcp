@@ -93,7 +93,6 @@ describe('stripControls, unterminated strings', () => {
 		expect(stripControls('a\u001b]0;evil\nnext')).toBe('a\nnext');
 		expect(stripControls('a\u001bPq#0;payload\nz')).toBe('a\nz');
 		expect(stripControls('a\u009dpayload\nz')).toBe('a\nz');
-		// An unterminated string ends where the next sequence begins.
 		expect(stripControls('a\u001b]0;one\u001b[31mred')).toBe('ared');
 	});
 
@@ -226,10 +225,8 @@ describe('Origin, exact match', () => {
 });
 
 describe('browser preflight for the MCP transports', () => {
-	// Request headers a browser may send without a preflight (Fetch "CORS-safelisted").
 	const SAFELISTED = new Set(['accept', 'accept-language', 'content-language']);
 
-	/** The header names the real SDK client sends while it connects, lists and calls a tool. */
 	async function headersSentBy(era: Era): Promise<Set<string>> {
 		const names = new Set<string>();
 		const client = new Client(
@@ -330,8 +327,6 @@ describe('browser preflight for the MCP transports', () => {
 				.split(',')
 				.map((h) => h.trim().toLowerCase())
 		);
-		// The SDK client reads Mcp-Session-Id (legacy sessions) and the
-		// negotiated protocol version; Content-Type is always readable.
 		for (const h of ['mcp-session-id', 'mcp-protocol-version'])
 			expect(exposed.has(h), h).toBe(true);
 	});
@@ -373,23 +368,17 @@ describe('line endings in the build-time sanitising check', () => {
 		const mode = statSync(robots).mode & 0o777;
 		let planted = false;
 		try {
-			// Write mode below runs on the real checkout. It may only touch the
-			// planted file, so the test refuses to go on unless every other output
-			// is already current (otherwise run `pnpm run gen` first).
 			expect(generate({ check: true }).problems, 'outputs must be current first').toEqual([]);
 			planted = true;
 			writeFileSync(robots, original.toString('utf8').replace('\n', '\r\r\n'));
-			// Read-only, in a writable directory: write mode still replaces it.
 			chmodSync(robots, 0o444);
 			expect(generate({ check: true }).problems).toEqual(['malformed: discovery/robots.txt']);
 			const fixed = generate({ check: false });
 			expect(fixed.problems).toEqual(['malformed: discovery/robots.txt']);
-			// Only the planted file is written; nothing else is removed or rewritten.
 			expect(fixed.changed).toEqual(['discovery/robots.txt']);
 			expect(readFileSync(robots).equals(original)).toBe(true);
 			expect(generate({ check: true }).problems).toEqual([]);
 		} finally {
-			// Only undo what this test did: the bytes and the original mode.
 			if (planted) {
 				rmSync(robots, { force: true });
 				writeFileSync(robots, original);

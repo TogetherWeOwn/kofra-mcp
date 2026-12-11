@@ -93,7 +93,6 @@ export async function runChecker({
 		(await api(`${path}/settings`, { allowMissingWorker: true })) === null,
 		'The release checker name already exists'
 	);
-	// Record the name before upload so the workflow can recover from a stopped process or an uncertain upload.
 	if (output) appendFileSync(output, `checker=${name}\n`);
 
 	try {
@@ -110,14 +109,12 @@ export async function runChecker({
 
 		const deadline = Date.now() + waitMs;
 		for (;;) {
-			// Only this trigger assertion reaches workers.dev. The fixture bearer stays in the Worker secret.
 			const response = await fetch(url, {
 				method: 'POST',
 				headers: { [TRIGGER_HEADER]: trigger },
 				redirect: 'manual',
 				signal: AbortSignal.timeout(100_000)
 			}).catch((error) => {
-				// The checker may already be running. Do not retry an invocation that timed out.
 				if (error?.name === 'TimeoutError')
 					throw new ReleaseError('Private canary invocation timed out');
 				return undefined;

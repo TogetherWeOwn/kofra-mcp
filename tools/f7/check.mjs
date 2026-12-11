@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Copied unchanged from TogetherWeOwn/kofra-api tools/f7/ (with terms.json and
-// allow.json). Update all three from there, never edit them here.
 // F7 deny-list: customer-facing material must not name how or where data is
 // stored, the internal project, people, or private paths.
 //

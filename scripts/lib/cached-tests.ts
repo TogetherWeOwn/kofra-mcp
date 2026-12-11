@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Vite loads this before dependency installation and service initialization.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

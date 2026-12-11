@@ -31,7 +31,6 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 	const script = await readFile(new URL('index.js', dist), 'utf8');
 	const contentModule = script.match(/from "\.\/([a-f0-9]+-content\.json)"/)?.[1];
 	assert.ok(contentModule, 'Wrangler bundle is missing the documentation text module');
-	// Give only the Dynamic Worker a route to the mock API.
 	const entry = `
 		import app from './app.js';
 		export { RequestLog } from './app.js';
