@@ -42,8 +42,8 @@ People who connect an MCP client are users; people changing this repo are develo
 
 1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
 1. **Leaking account data into the public server.** Keep the documentation server read-only and free of account data. Preserve its browser origin checks, response sanitisation, and preview indexing policy when changing how it serves docs.
-1. **Hand-editing copied or generated content.** Change the source and run `node tools/sync-content.mjs` or `node tools/generate.mjs`. `vp run build` fails when `generated/` or `discovery/` are stale.
-1. **Publishing private details.** Keep credentials, production configuration values, private paths, internal references, and personal details out of commits, PRs, review comments, and any files or output published with a change. Run `vp run f7` when changing public text or content.
+1. **Hand-editing copied content.** Nothing re-checks `content/openapi.json`, `content/errors.json`, `content/docs/errors/` or `content/sdk/` against kofra-api. Change kofra-api and run `node tools/sync-content.mjs`.
+1. **Publishing private details.** Keep credentials, production configuration values, private paths, internal references, and personal details out of commits, PRs, review comments, and any files or output published with a change. F7 catches only its deny-list, and it skips `.agents/`, `.claude/`, `.devcontainer/`, `.github/actions/`, `.macroscope/` and `.github/*.td`.
 
 ## Hit every surface
 
@@ -51,7 +51,6 @@ The most common defect in this repo is a change that works on the path you teste
 
 - **Both transports.** The Worker (`src/index.ts`) and stdio (`src/stdio.ts`) serve the same server; check both.
 - **Both endpoints.** `/docs` (anonymous) and `/mcp` (bearer) offer different tools.
-- **Generated content.** After changing `content/` or the generator, run `node tools/generate.mjs` and commit `content/docs/api/`, `generated/` and `discovery/`.
 - **Client setup docs.** `docs/user/` and `content/docs/` tell users how to connect.
 - **Docs.** Check whether the change makes existing guidance inaccurate. Follow [Documentation](#documentation).
 
@@ -76,7 +75,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, content sy
 - Never make a PR unless the developer explicitly asks you to do so.
 - Conventional commit titles, plain language: `feat(docs-mcp): add a resource`.
 - Body: the problem in a sentence or two, then how you fixed it. In Verification, list your proof (including ephemeral repro output or captures); `Tests kept: none` is normal when a fix does not clear the keep bar. End with the model and harness that did the work.
-- UI changes need before/after images; motion or timing needs a short video. Upload PR evidence to GitHub—never commit PR-only screenshots or assets.
+- Upload PR evidence to GitHub—never commit PR-only screenshots or assets.
 - One request is one PR. Split only when asked. Outside contributions follow [CONTRIBUTING.md](CONTRIBUTING.md#one-problem).
 - When babysitting: watch the PR with your forge tooling and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; stop when bots are green on the latest commit.
 
@@ -98,13 +97,7 @@ Most code changes do not need an internal documentation change. Agents can read 
 
 ## Where code lives
 
-- `src`: the server. Read `src/app.ts` (routing, headers and the Origin policy) and `src/server.ts` (MCP tools and resources) first. `src/index.ts` is the Worker entry, `src/stdio.ts` the local one, `src/management.ts` the workspace tools.
-- `test`: Vitest suites that call the Worker in-process.
-- `e2e`: `wrangler dev` and the stdio bundle, driven by the MCP SDK client.
-- `content`: copied and hand-written docs the server ships. `generated` and `discovery` are generated from it.
-- `tools`: content sync and generation, the F7 deny-list (`tools/f7`) and the release script (`tools/release`).
-- `oxlint-plugin-kofra`: the repo's own lint rules.
-- `scripts`: repository checks.
+Start with `src/app.ts` (routing, headers and the Origin policy) and `src/server.ts` (MCP tools and resources). `src/index.ts` is the Worker entry, `src/stdio.ts` the local one, `src/management.ts` the workspace tools. Build-time work lives in `tools/`.
 
 ### Internal docs by area
 
@@ -116,10 +109,27 @@ Read the matching doc before changing code in that area; code review enforces th
 | Testing              | [15_testing.md](docs/internals/15_testing.md)                                                                |
 | Releases and deploys | [03_release.md](docs/operations/03_release.md), [04_worker_deploys.md](docs/operations/04_worker_deploys.md) |
 
+## Rules and what enforces them
+
+When a mistake repeats, add its rule here and enforce it as high as it goes: architecture, then types, then a lint whose message names the fix, then a test. Drop a row once its mistake can't happen.
+
+| Rule                                                                                      | Enforced by                                                                                           |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Generated content matches `content/` and the generator                                    | `node tools/generate.mjs --check`, in `vp run build` and `check:changed`                              |
+| Guide links name a bundled page and heading; backticked field paths exist in the contract | `generate --check`                                                                                    |
+| Public files contain no F7 term                                                           | `vp run f7`, in CI and `check:changed`                                                                |
+| Workspace output schemas have the SDK response's field names                              | `tsc`, through `parse()` in `src/management.ts`                                                       |
+| No `any`; comments of 4 lines or fewer; suppressions give a reason                        | lint: `typescript/no-explicit-any`, `kofra/no-low-value-comments`, `kofra/require-suppression-reason` |
+| Unit tests use no wall clock, real-time wait, polling loop or test-in-a-loop              | lint: the `kofra/*` test rules (off in `e2e/`, which drives real processes)                           |
+| Origin checks, sanitising, `noindex`, cache headers, bearer forwarding                    | `test/http.test.ts`, `test/hardening.test.ts`, `test/management.test.ts`                              |
+| Pinned actions, scoped secrets, main-only deploys, same-repository previews               | `.github/scripts/workflow-policy.test.cjs`                                                            |
+| No unused files, exports or dependencies                                                  | `vp run knip:check`                                                                                   |
+| Kill only your own PIDs; never deploy; no repo-wide local checks; no detached processes   | Nothing. Prose only.                                                                                  |
+
 ## Taste
 
 - Complexity belongs in the build (`tools/`). The Worker stays a thin, stateless MCP handler over a checked content bundle and the Kofra API.
-- Inferred types over annotations. `any` is the enemy.
-- Default to no comment. Write one only for a constraint, external quirk, or invariant the code can't show (1–4 lines max; reviewers enforce this).
+- Inferred types over annotations.
+- Default to no comment. Write one only for a constraint, external quirk, or invariant the code can't show.
 - Security matters, but do not over-index on dev-mode or maintainer-only features. Read [SECURITY.md](SECURITY.md) before auditing or triaging reports.
 - If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.
