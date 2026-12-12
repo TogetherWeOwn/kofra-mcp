@@ -22,12 +22,19 @@ export default defineRule({
         return Option.getOrUndefined(unwrapExpression(declaration.init));
     };
 
-    const isCache = (callee: ESTree.Node) =>
-      (callee.type === "Identifier" && callee.name === "cacheToolSchema") ||
-      (callee.type === "MemberExpression" &&
+    function isCache(callee: ESTree.Node) {
+      if (callee.type === "Identifier") {
+        const declaration = declarationOf(callee);
+        const name = declaration?.type === "ImportSpecifier" ? declaration.imported : callee;
+        return Option.getOrUndefined(getPropertyName(name)) === "cacheToolSchema";
+      }
+      return (
+        callee.type === "MemberExpression" &&
         callee.object.type === "Identifier" &&
         declarationOf(callee.object)?.type === "ImportNamespaceSpecifier" &&
-        Option.getOrUndefined(getPropertyName(callee.property)) === "cacheToolSchema");
+        Option.getOrUndefined(getPropertyName(callee.property)) === "cacheToolSchema"
+      );
+    }
 
     const checked = new Set<ESTree.Node>();
     function checkSchema(node: ESTree.Node, key: string) {
@@ -58,7 +65,9 @@ export default defineRule({
       if (known !== undefined) return known;
       overrides.set(options, false);
       let found = false;
-      if (options.type === "ConditionalExpression") {
+      if (options.type === "LogicalExpression" && options.operator === "&&") {
+        checkOption(options.right, key, overrides);
+      } else if (options.type === "ConditionalExpression") {
         const consequent = checkOption(options.consequent, key, overrides);
         const alternate = checkOption(options.alternate, key, overrides);
         found = consequent && alternate;

@@ -42,10 +42,32 @@ rule.invalid(
 );
 
 rule.invalid(
+  "checks a guarded spread without losing the fallback",
+  `const defaults = { inputSchema: z.object({}) };
+  function register(server, workspace) {
+    server.registerTool("docs_read", {
+      ...defaults,
+      ...(!workspace && { inputSchema: cacheToolSchema(publicInput) }),
+    }, run);
+  }`,
+  (output) => assert.equal(output.match(/require-cached-tool-schema/g)?.length, 2),
+);
+
+rule.invalid(
   "rejects an uncached docs output in shared options",
   `const readOutput = z.object({});
   const schemas = { outputSchema: readOutput };
   server.registerTool("docs_read", { ...schemas }, run);`,
+);
+
+rule.valid(
+  "allows a renamed import shared across both paths of a guarded spread",
+  `import { cacheToolSchema as sharedSchema } from "./tool-schema";
+  const defaults = { inputSchema: sharedSchema(readInput) };
+  const strict = { inputSchema: sharedSchema(strictInput) };
+  function register(server, workspace) {
+    server.registerTool("docs_read", { ...defaults, ...(workspace && strict) }, run);
+  }`,
 );
 
 rule.valid(

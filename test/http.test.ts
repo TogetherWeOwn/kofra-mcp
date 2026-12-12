@@ -147,6 +147,7 @@ describe('HTTP routes', () => {
 	it('logs only validated request metadata at the RPC boundary', () => {
 		using log = vi.spyOn(console, 'log').mockImplementation(() => {});
 		using warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		using error = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const event = {
 			requestId: '01234567-89ab-cdef-0123-456789abcdef',
 			method: 'POST',
@@ -161,6 +162,7 @@ describe('HTTP routes', () => {
 		writeRequestLog({ ...event, status: 123456 });
 		expect(log).toHaveBeenCalledExactlyOnceWith({ event: 'mcp_request', ...event });
 		expect(warn).not.toHaveBeenCalled();
+		expect(error).not.toHaveBeenCalled();
 	});
 
 	it('refuses authenticated workspace calls when the private transport is missing', async () => {
