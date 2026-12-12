@@ -17,7 +17,8 @@ The fixture bearer is a checker Worker secret. The canary verifies the empty fix
 reads buckets and usage with the `buckets:read` and `usage:read` scopes, and checks that invalid credentials
 and out-of-scope reads are refused. Rotate the fixture token more than 14 days before expiry. Both probe
 paths verify `Kofra-MCP-Version` against the deployed version and require a `Kofra-Request-Id` response
-header. The release deletes the checker, including
+header. A new version reaches the edge gradually, so each probe resends a request that an earlier version
+answered, up to 30 times two seconds apart, before it fails. The release deletes the checker, including
 its secrets, and verifies its absence. The checker's trigger expires after five minutes. The hourly test
 Worker sweep (`.github/workflows/test-site-sweep.yml`) deletes orphaned release checkers once they are at least one hour old.
 
