@@ -1368,3 +1368,60 @@ rule.valid(
     optionalWorkspace,
   ),
 );
+
+for (const [name, setup, unreachable, field] of [
+  [
+    "clearing the receiver",
+    `let selected = ${optionalOrigin} && shared; workspace = undefined;`,
+    "workspace",
+    "inputSchema",
+  ],
+  [
+    "defaulting the receiver",
+    `let selected = ${optionalOrigin} && shared; workspace ??= { origin: "" };`,
+    "!workspace",
+    "inputSchema",
+  ],
+  [
+    "replacing the receiver after saving the flag",
+    `const flag = ${optionalOrigin}; workspace = { origin: "" }; let selected = flag && shared;`,
+    "!workspace",
+    "inputSchema",
+  ],
+  [
+    "clearing the receiver after saving the flag",
+    `const flag = ${optionalOrigin}; workspace = undefined; let selected = flag && shared;`,
+    "workspace",
+    "outputSchema",
+  ],
+  [
+    "clearing a local alias",
+    'let copy = workspace; const flag = copy?.origin.startsWith("http://"); copy = undefined; let selected = flag && shared;',
+    "copy",
+    "inputSchema",
+  ],
+] as const) {
+  const options = (fallback: string) =>
+    registration(
+      `const readOutput = z.object({});
+     const raw = { ...shared, ${field}: ${field === "inputSchema" ? "readInput" : "readOutput"} };
+     ${setup} selected ??= ${unreachable} ? ${fallback};`,
+      "...selected",
+      optionalWorkspace,
+    );
+  rule.valid(`accepts a shared fallback after ${name}`, options("raw : shared"));
+  rule.invalid(`checks the reachable fallback after ${name}`, options("shared : raw"), (output) =>
+    assert.include(output, `Define ${field}`),
+  );
+}
+
+rule.invalid(
+  "keeps the missing path when the receiver write is conditional",
+  registration(
+    `${raw} let selected = ${optionalOrigin} && shared;
+     if (workspace) workspace = { origin: "" };
+     selected ??= workspace ? shared : raw;`,
+    "...selected",
+    optionalWorkspace,
+  ),
+);

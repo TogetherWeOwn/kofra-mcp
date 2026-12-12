@@ -418,6 +418,18 @@ export default defineRule({
       return { subject, inverted, coerced: subject !== initial };
     }
 
+    function objectPresence(node: ESTree.Node) {
+      if (isUndefined(node)) return false;
+      if (node.type === "ObjectExpression") return true;
+      if (
+        node.type === "AssignmentExpression" &&
+        node.operator === "??=" &&
+        objectParameter(resolve(node.left)) &&
+        resolve(node.right).type === "ObjectExpression"
+      )
+        return true;
+    }
+
     function assume(guards: Guards, node: ESTree.Node, truthy: boolean): Guards | undefined {
       const { subject, inverted } = truthTest(guards, node);
       let value = truthy !== inverted;
@@ -425,6 +437,8 @@ export default defineRule({
       if (comparison?.operator === "===") value = !value;
       const operand = comparison?.left ?? subject;
       const capture = comparison === subject ? resolve(operand) : subject;
+      const present = objectPresence(capture);
+      if (present !== undefined) return present === value ? guards : undefined;
       // An optional object alias is defined exactly when its captured parameter was truthy.
       const test = comparison && objectParameter(capture) ? capture : operand;
       // A saved expression has one result. Distinct calls must not share a fact by spelling.
@@ -440,9 +454,24 @@ export default defineRule({
         if (writes.some((ref) => ref.from.variableScope !== binding.scope.variableScope))
           return guards;
         const position = comparison && comparison !== subject ? subject.start : test.start;
-        const version =
-          writes.findLast((ref) => ref.writeExpr && ref.writeExpr.end <= position)?.identifier ??
-          definition.name;
+        const latest = writes.findLast((ref) => ref.writeExpr && ref.writeExpr.end <= position);
+        const version = latest?.identifier ?? definition.name;
+        // A saved flag keeps the old version. Only a completed, unconditional write
+        // in the parameter's own function establishes its new presence.
+        const assignment = latest?.writeExpr?.parent;
+        if (
+          definition.type === "Parameter" &&
+          assignment?.type === "AssignmentExpression" &&
+          assignment.left === version &&
+          assignment.parent.type === "ExpressionStatement" &&
+          assignment.parent.parent?.type === "BlockStatement" &&
+          assignment.parent.parent.parent === definition.node
+        ) {
+          const current = objectPresence(
+            assignment.operator === "=" ? resolve(assignment.right) : assignment,
+          );
+          if (current !== undefined) return current === value ? guards : undefined;
+        }
         key = (comparison && !objectParameter(test) ? "defined" : "truthy") + version.start;
       }
       const known = guards.get(key);
