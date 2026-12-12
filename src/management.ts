@@ -1,7 +1,7 @@
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { Core, KofraError, type CallOptions } from '../content/sdk/core.ts';
-import { resources } from '../content/sdk/operations.ts';
+import { resources, UsageApi } from '../content/sdk/operations.ts';
 import { errorsByCode } from './content';
 import { stripControls } from './sanitize';
 import { cacheToolSchema } from './tool-schema';
@@ -275,6 +275,23 @@ function parse<Output extends z.ZodType, Response>(
 	return z.parse<Output>(output, response);
 }
 
+// The SDK parses JSON numbers as doubles. Recover the original integer token
+// before serialising a storage limit outside JavaScript's safe integer range.
+function exactStorageLimit(body: string) {
+	const { storage_limit_bytes: digits } = JSON.parse(
+		body,
+		(field, value: unknown, context?: { source?: string }) =>
+			field === 'storage_limit_bytes' && typeof value === 'number' ? context?.source : value
+	);
+	if (
+		typeof digits !== 'string' ||
+		!/^\d{1,19}$/.test(digits) ||
+		BigInt(digits) > 9_223_372_036_854_775_807n
+	)
+		throw new Error('Invalid storage limit');
+	return (JSON as JSON & { rawJSON(value: string): unknown }).rawJSON(digits);
+}
+
 function callOptions(signal: AbortSignal, idempotencyKey?: string) {
 	return { signal: AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]), idempotencyKey };
 }
@@ -296,7 +313,8 @@ export function registerManagementTools(
 		}
 		return response;
 	};
-	const api = resources(new Core({ token, baseUrl: origin, maxRetries: 0, fetch }));
+	const config = { token, baseUrl: origin, maxRetries: 0, fetch };
+	const api = resources(new Core(config));
 	const verifyToken = (options: CallOptions) => api.tokens.verify({}, options);
 
 	async function run(
@@ -468,9 +486,28 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(_args, { mcpReq }) =>
-			run('read', mcpReq.signal, async (options) =>
-				parse(currentUsage, await api.usage.get({}, options))
-			)
+			run('read', mcpReq.signal, async (options) => {
+				let original: Response | undefined;
+				const usage = new UsageApi(
+					new Core({
+						...config,
+						async fetch(input, init) {
+							const response = await config.fetch(input, init);
+							if (response.ok) original = response.clone();
+							return response;
+						}
+					})
+				);
+				const snapshot = await usage.get({}, options);
+				const limit = snapshot.storage_limit_bytes;
+				if (!original || typeof limit !== 'number' || Number.isSafeInteger(limit))
+					return parse(currentUsage, snapshot);
+				const validated = parse<typeof currentUsage, typeof snapshot>(currentUsage, {
+					...snapshot,
+					storage_limit_bytes: null
+				});
+				return { ...validated, storage_limit_bytes: exactStorageLimit(await original.text()) };
+			})
 	);
 
 	server.registerTool(

@@ -501,6 +501,36 @@ describe('management tool execution', () => {
 		}
 	});
 
+	it.each([
+		['9007199254740992', true],
+		['9007199254740993', true],
+		['9223372036854775807', true],
+		['9223372036854775808', false],
+		['9007199254740992.1', false],
+		['"9007199254740993"', false]
+	] as const)(
+		'preserves the exact int64 storage limit %s or rejects invalid input',
+		async (value, valid) => {
+			const body = JSON.stringify(USAGE).replace(
+				'"storage_limit_bytes":null',
+				`"storage_limit_bytes":${value}`
+			);
+			upstream(() => new Response(body));
+			const client = await connect('modern', AUTH);
+			try {
+				const result = await client.callTool({ name: 'usage_current', arguments: {} });
+				expect(Boolean(result.isError)).toBe(!valid);
+				if (valid) {
+					const [part] = result.content;
+					if (part?.type !== 'text') throw new Error('Expected a usage snapshot');
+					expect(part.text).toContain(`"storage_limit_bytes":${value},`);
+				}
+			} finally {
+				await client.close();
+			}
+		}
+	);
+
 	it('converts an inclusive UTC range to the upstream cursor API and truncates it at the end date', async () => {
 		const day = {
 			status: 'final',
