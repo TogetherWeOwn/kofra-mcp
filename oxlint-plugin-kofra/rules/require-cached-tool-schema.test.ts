@@ -54,6 +54,28 @@ rule.invalid(
 );
 
 rule.invalid(
+  "rejects a local cache narrowed by a guarded spread",
+  `function register(server, workspace) {
+    const publicInput = !workspace && cacheToolSchema(readInput);
+    server.registerTool("docs_read", {
+      ...(publicInput && { inputSchema: publicInput }),
+    }, run);
+  }`,
+);
+
+rule.invalid(
+  "keeps the schema selected by the opposite guard",
+  `const details = { inputSchema: z.object({}) };
+  const shared = { inputSchema: cacheToolSchema(readInput) };
+  function register(server, workspace) {
+    server.registerTool("docs_read", {
+      ...(!workspace && details),
+      ...(workspace && shared),
+    }, run);
+  }`,
+);
+
+rule.invalid(
   "rejects an uncached docs output in shared options",
   `const readOutput = z.object({});
   const schemas = { outputSchema: readOutput };
@@ -88,6 +110,29 @@ rule.valid(
   const shared = { inputSchema };
   server.registerTool("docs_read", { ...defaults, inputSchema }, run);
   server.registerTool("docs_search", { ...defaults, ...shared }, run);`,
+);
+
+rule.valid(
+  "allows a final options alias to override a guarded schema",
+  `const details = { inputSchema: z.object({}) };
+  const shared = { inputSchema: cacheToolSchema(readInput) };
+  const defaults = shared;
+  function register(server, workspace) {
+    server.registerTool("docs_read", { ...(!workspace && details), ...defaults }, run);
+  }`,
+);
+
+rule.valid(
+  "checks only the last schema under the same guard",
+  `const details = { inputSchema: z.object({}) };
+  const shared = { inputSchema: cacheToolSchema(readInput) };
+  function register(server, workspace) {
+    server.registerTool("docs_read", {
+      ...shared,
+      ...(!workspace && details),
+      ...(!workspace && shared),
+    }, run);
+  }`,
 );
 
 rule.valid(
