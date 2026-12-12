@@ -4,14 +4,12 @@
 
 One stateless Cloudflare Worker (`src/index.ts`) and a local stdio process (`src/stdio.ts`) serve the same
 `createServer()`. Their only data is the content bundle, `generated/content.json`. The Worker build compiles it
-in, and the stdio build leaves it external, so `dist/kofra-mcp.mjs` reads it from `generated/` at start. There is
-no database, KV, R2, Durable Object or queue. Bindings and telemetry are in `wrangler.jsonc`; hosts and
-environments are in [04_worker_deploys.md](../operations/04_worker_deploys.md).
+in, and the stdio build leaves it external, so `dist/kofra-mcp.mjs` reads it from `generated/` at start.
+See [Worker deploys](../operations/04_worker_deploys.md) for hosts and environments.
 
 ## Trust boundaries
 
-`test/http.test.ts`, `test/hardening.test.ts` and `test/management.test.ts` pin each of these. Change the test
-with the behaviour.
+Update the [tests](15_testing.md) when a trust boundary changes.
 
 - The documentation server is read-only and holds no account data.
 - A browser request needs an exact allow-listed origin, which is echoed back, never `*`. Local origins work
@@ -23,6 +21,4 @@ with the behaviour.
 
 ## Content flow
 
-`tools/sync-content.mjs` copies the contract, error pages and SDK from a kofra-api commit; `tools/generate.mjs`
-turns `content/` into `content/docs/api/*.md`, `generated/` and `discovery/`. `vp run build` fails when a
-generated file is stale. Nothing re-checks copied files against kofra-api.
+A clean build cannot establish that [copied content](00_glossary.md) matches the upstream commit.

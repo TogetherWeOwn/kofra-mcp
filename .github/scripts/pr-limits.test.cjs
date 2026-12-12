@@ -189,10 +189,20 @@ test("of two PRs opened together, only the one opened second counts the other", 
   assert.deepEqual(await openPr(14, true), []);
 });
 
-test("an empty, header-only or malformed exemption list fails closed", () => {
+test("the exemption list accepts only unique GitHub logins, ignoring case", () => {
+  const longest = "a".repeat(39);
+  assert.deepEqual(
+    parseExemptions(`# team\n\ngithub:One-2\ngithub:${longest}\n`),
+    new Set(["one-2", longest]),
+  );
   assert.throws(() => parseExemptions(""));
   assert.throws(() => parseExemptions("# Syntax: github:username\n"));
   assert.throws(() => parseExemptions("github:friend\nnot a login\n"));
+  assert.throws(() => parseExemptions("github:Friend\ngithub:friend"));
+  assert.throws(() => parseExemptions("github:friend # comment"));
+  assert.throws(() => parseExemptions("-github:friend"));
+  assert.throws(() => parseExemptions("github:two--hyphens"));
+  assert.throws(() => parseExemptions(`github:${longest}a`));
 });
 
 test("pr-limits.yml runs every step dry unless PR_LIMITS_ENFORCE is true", () => {

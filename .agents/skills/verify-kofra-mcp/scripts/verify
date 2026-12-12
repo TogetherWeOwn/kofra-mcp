@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "${1-}" in
+  doctor|guide) drive=(./guide.mjs "$1") ;;
+  endpoints) drive=(node --test e2e/smoke.test.mjs e2e/stdio.test.mjs) ;;
+  *) echo "Usage: $0 doctor|guide|endpoints" >&2; exit 2 ;;
+esac
+
+cd "$(git rev-parse --show-toplevel)"
+mkdir -p .t3
+run=$(mktemp -d "$PWD/.t3/verify-$1.XXXXXXXX")
+box="$run/work"
+echo "Proof: ${run#"$PWD/"}/run.log"
+cleanup() {
+  local status=$?
+  rm -rf -- "$box"
+  echo "exit $status" | tee -a "$run/run.log"
+}
+trap cleanup EXIT
+
+{
+  echo "$1 $(git rev-parse HEAD)"
+  mkdir -p "$box/node_modules"
+  cp --parents src/*.ts content/sdk/*.ts generated/content.json package.json wrangler.jsonc \
+    e2e/{smoke,stdio}.test.mjs "$box"
+  cp .agents/skills/verify-kofra-mcp/scripts/guide.mjs "$box"
+  ln -s "$PWD"/node_modules/{.bin,*} "$box/node_modules/"
+  env -i HOME="$box" TMPDIR="$box" PATH="$PWD/node_modules/.bin:$PATH" \
+    WRANGLER_SEND_METRICS=false CLOUDFLARE_CF_FETCH_ENABLED=false VP_REMOTE_CACHE=off \
+    unshare --user --map-root-user --net --pid --fork --kill-child bash -s -- "${drive[@]}" <<'BASH'
+set -eu
+ip link set lo up
+ip -brief address
+node tools/generate.mjs --check
+cd "$HOME"
+vp run build:stdio
+"$@"
+listeners=$(ss -H -ltn)
+test -z "$listeners"
+echo "No TCP listeners remain"
+BASH
+} 2>&1 | tee "$run/run.log"

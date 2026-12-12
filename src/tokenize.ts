@@ -1,7 +1,3 @@
-// Tokenizer shared by the build-time search index (tools/generate.mjs) and the
-// runtime query path (src/search.ts). Both sides must split text the same way,
-// so this file is plain, erasable TypeScript that Node runs directly.
-
 const STOPWORDS = new Set([
 	'a',
 	'an',

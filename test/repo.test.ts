@@ -89,7 +89,6 @@ function setupFixture(vp: string) {
 	return { dir, project, worktree, args, env };
 }
 
-// POSIX only: the stand-in for vp is a shell script.
 describe.skipIf(process.platform === 'win32')('scripts/setup-worktree.ts', () => {
 	it('installs with a frozen lockfile and never replaces a real env file', () => {
 		const { dir, project, worktree, args, env } = setupFixture(

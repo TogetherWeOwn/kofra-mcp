@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { pagesBySlug } from '../src/content';
 import { apiOrigin } from '../src/management';
 import { call, connect as connectHttp, type Era } from './helpers';
 
@@ -89,6 +90,12 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 					truncated: false
 				});
 				const { text: guideText } = guide.structuredContent as { text: string };
+				expect(guideText).toBe(pagesBySlug.get('ai-agents')?.text);
+				const parts = guide.content.map((part) => {
+					if (part.type !== 'text') throw new Error('Expected guide text');
+					return part.text;
+				});
+				expect(parts.join('')).toBe(guideText);
 				const quickstart = guideText
 					.split('### Read-only usage quickstart\n')[1]
 					?.split('\n### ')[0];
@@ -98,6 +105,11 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 				expect(quickstart).toContain('Call `usage_get` with the UTC dates');
 				expect(quickstart).toContain('Kofra keeps daily usage rows for 400 days');
 				const { tools } = await clients[1].listTools();
+				for (const { name } of tools) {
+					expect(guideText, `Document ${name} in content/docs/ai-agents.md`).toContain(
+						`\`${name}\``
+					);
+				}
 				expect((await clients[4].listTools()).tools).toEqual(tools);
 				expect(tools.map((tool) => tool.name)).toEqual([
 					'docs_search',
