@@ -177,6 +177,37 @@ describe('management tool execution', () => {
 		}
 	);
 
+	it('reports only valid Retry-After seconds for the matching call', async () => {
+		const requests = upstream((request) => {
+			const read = request.method === 'GET';
+			const response = read ? problem(429, 'rate_limited') : problem(409, 'idempotency_key_in_use');
+			response.headers.set(
+				'Retry-After',
+				read ? '37' : (request.headers.get('Idempotency-Key') ?? '')
+			);
+			return response;
+		});
+		const client = await connect('modern', AUTH);
+		try {
+			const write = (value: string) =>
+				client.callTool({
+					name: 'bucket_create',
+					arguments: { name: 'backups', idempotency_key: value }
+				});
+			const [read, busy, malformed] = await Promise.all([
+				client.callTool({ name: 'usage_current', arguments: {} }),
+				write('13'),
+				write('13-private-marker')
+			]);
+			expect(read.content).toEqual([{ type: 'text', text: expect.stringContaining('37 seconds') }]);
+			expect(busy.content).toEqual([{ type: 'text', text: expect.stringContaining('13 seconds') }]);
+			expect(JSON.stringify(malformed)).not.toMatch(/private-marker|13 seconds|37 seconds/);
+			expect(requests).toHaveLength(3);
+		} finally {
+			await client.close();
+		}
+	});
+
 	it('quotes a well-formed Kofra request ID in errors so support can trace them', async () => {
 		const ID = 'req_01jd3k9v6q2m8x4t7r5n0b1c2d';
 		const withId = (status: number, code: string, requestId: string) =>

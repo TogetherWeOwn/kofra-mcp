@@ -215,10 +215,17 @@ const BILLING_NEXT_STEP: ReadonlyMap<string, string> = new Map([
 // Kofra request IDs: "req_" and 26 lowercase Crockford base32 characters.
 const REQUEST_ID = /^req_[0-9a-hjkmnp-tv-z]{26}$/;
 
-function safeError(error: unknown, operation: 'read' | 'write'): CallToolResult {
-	const text = errorText(error, operation);
-	if (error instanceof KofraError && REQUEST_ID.test(error.requestId))
-		return fail(`${text} Kofra request ID: ${error.requestId}.`);
+function safeError(
+	error: unknown,
+	operation: 'read' | 'write',
+	retryAfter?: number
+): CallToolResult {
+	let text = errorText(error, operation);
+	if (error instanceof KofraError) {
+		if (retryAfter !== undefined && errorsByCode.get(error.code)?.retryable)
+			text += ` Retry-After is ${retryAfter} ${retryAfter === 1 ? 'second' : 'seconds'}.`;
+		if (REQUEST_ID.test(error.requestId)) text += ` Kofra request ID: ${error.requestId}.`;
+	}
 	return fail(text);
 }
 
@@ -268,7 +275,7 @@ function parse<Output extends z.ZodType, Response>(
 	return z.parse<Output>(output, response);
 }
 
-function callOptions(signal: AbortSignal, idempotencyKey?: string): CallOptions {
+function callOptions(signal: AbortSignal, idempotencyKey?: string) {
 	return { signal: AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]), idempotencyKey };
 }
 
@@ -278,7 +285,18 @@ export function registerManagementTools(
 	origin: string,
 	transport: typeof fetch
 ): void {
-	const api = resources(new Core({ token, baseUrl: origin, maxRetries: 0, fetch: transport }));
+	// The SDK forwards each call's signal but omits response headers from KofraError.
+	const delays = new WeakMap<AbortSignal, number>();
+	const fetch: typeof transport = async (input, init) => {
+		const response = await transport(input, init);
+		const value = response.headers.get('Retry-After');
+		if (!response.ok && init?.signal && value && /^\d+$/.test(value)) {
+			const seconds = Number(value);
+			if (Number.isSafeInteger(seconds)) delays.set(init.signal, seconds);
+		}
+		return response;
+	};
+	const api = resources(new Core({ token, baseUrl: origin, maxRetries: 0, fetch }));
 	const verifyToken = (options: CallOptions) => api.tokens.verify({}, options);
 
 	async function run(
@@ -287,23 +305,25 @@ export function registerManagementTools(
 		call: (options: CallOptions) => Promise<unknown>,
 		idempotencyKey?: string
 	): Promise<CallToolResult> {
+		const options = callOptions(signal, idempotencyKey);
 		try {
-			const text = JSON.stringify(await call(callOptions(signal, idempotencyKey)));
+			const text = JSON.stringify(await call(options));
 			if (text.includes(token)) return safeError(undefined, operation);
 			return { content: [{ type: 'text', text }] };
 		} catch (error) {
-			return safeError(error, operation);
+			return safeError(error, operation, delays.get(options.signal));
 		}
 	}
 
 	async function keyHandoff(signal: AbortSignal, action: string): Promise<CallToolResult> {
+		const options = callOptions(signal);
 		try {
-			const info = parse(tokenInfo, await verifyToken(callOptions(signal)));
+			const info = parse(tokenInfo, await verifyToken(options));
 			if (!info.scopes.includes('keys:write'))
 				return fail('insufficient_scope: This action requires keys:write.');
 			return fail(action);
 		} catch (error) {
-			return safeError(error, 'read');
+			return safeError(error, 'read', delays.get(options.signal));
 		}
 	}
 
