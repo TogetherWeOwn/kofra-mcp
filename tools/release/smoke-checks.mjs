@@ -102,8 +102,7 @@ export function mcpClient(base, route, fetch, authorization) {
 			method: 'POST',
 			headers,
 			body: JSON.stringify(message),
-			redirect: 'manual',
-			signal: AbortSignal.timeout(20_000)
+			redirect: 'manual'
 		});
 		check(response.ok, `${route} ${method} returned HTTP ${response.status}`);
 		session = response.headers.get('Mcp-Session-Id') ?? session;
@@ -147,19 +146,29 @@ export function fromRelease(response, version) {
 	return response.headers.get(VERSION_HEADER) === version;
 }
 
-export function versionedFetch(fetch, version) {
+// A new version reaches the edge gradually, so an earlier one can still answer some requests
+// after the release first serves. Resend those, each attempt with its own timeout. Attempts are
+// counted rather than timed because the canary also runs in a Worker.
+export function versionedFetch(
+	fetch,
+	version,
+	{ attempts = 30, pauseMs = 2_000, timeoutMs = 20_000 } = {}
+) {
 	check(VERSION_ID.test(version), 'RELEASE_VERSION is missing or invalid');
-	return async (input, init) => {
-		const response = await fetch(input, init);
-		if (!fromRelease(response, version)) {
+	return async (input, init = {}) => {
+		for (let attempt = 1; ; attempt++) {
+			const response = await fetch(input, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+			if (fromRelease(response, version)) {
+				if (!VERSION_ID.test(response.headers.get('Kofra-Request-Id') ?? '')) {
+					await response.body?.cancel();
+					throw new ReleaseError('A release response had no valid Kofra-Request-Id');
+				}
+				return response;
+			}
 			await response.body?.cancel();
-			throw new ReleaseError('A response came from another Worker version');
+			check(attempt < attempts, 'A response came from another Worker version');
+			await new Promise((resolve) => setTimeout(resolve, pauseMs));
 		}
-		if (!VERSION_ID.test(response.headers.get('Kofra-Request-Id') ?? '')) {
-			await response.body?.cancel();
-			throw new ReleaseError('A release response had no valid Kofra-Request-Id');
-		}
-		return response;
 	};
 }
 
@@ -176,9 +185,9 @@ export function validateFixture(token, workspace) {
 
 const BINDING_ORIGIN = 'https://kofra-mcp.invalid';
 
-export async function checkCanary({ token, workspace, version }, fetchBound) {
+export async function checkCanary({ token, workspace, version }, fetchBound, settle) {
 	validateFixture(token, workspace);
-	const edge = versionedFetch(fetchBound, version);
+	const edge = versionedFetch(fetchBound, version, settle);
 	const rejected = mcpClient(
 		BINDING_ORIGIN,
 		'/mcp',

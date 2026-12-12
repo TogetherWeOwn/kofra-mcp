@@ -300,8 +300,11 @@ export async function destroyPreview(env) {
 	console.log(`${settings.worker} is removed.`);
 }
 
-export async function smokePublic({ base, version, waitMs = 480_000 }, fetch = globalThis.fetch) {
-	const edge = versionedFetch(fetch, version);
+export async function smokePublic(
+	{ base, version, waitMs = 480_000, settle = {} },
+	fetch = globalThis.fetch
+) {
+	const edge = versionedFetch(fetch, version, settle);
 	const request = (path, init = {}, send = fetch) =>
 		send(new URL(path, base), {
 			redirect: 'manual',

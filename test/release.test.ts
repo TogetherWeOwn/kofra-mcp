@@ -30,7 +30,9 @@ const NOW = Date.parse('2026-06-01T00:00:00Z');
 const DAY_MS = 86_400_000;
 const FUTURE = new Date(NOW + 60 * DAY_MS).toISOString();
 const VERSION = '0f6a2b4c-1d3e-4f50-8a9b-0c1d2e3f4a5b';
+const EARLIER = '11111111-2222-4333-8444-555555555555';
 let served = VERSION;
+let stale = 0;
 
 beforeEach(() => {
 	vi.setSystemTime(NOW);
@@ -40,6 +42,7 @@ afterEach(() => {
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	served = VERSION;
+	stale = 0;
 });
 
 function stagingApi(info: Record<string, unknown>) {
@@ -79,10 +82,13 @@ function stagingApi(info: Record<string, unknown>) {
 	return seen;
 }
 
+// Requests after the index readiness check can still reach the earlier version.
 function releaseWorker(request: Request) {
+	const earlier = stale > 0 && new URL(request.url).pathname !== '/';
+	if (earlier) stale--;
 	return call(request, undefined, {
 		KOFRA_API_ORIGIN: 'https://api-staging.kofra.app',
-		CF_VERSION_METADATA: { id: served }
+		CF_VERSION_METADATA: { id: earlier ? EARLIER : served }
 	});
 }
 
@@ -227,14 +233,30 @@ describe('release smoke', () => {
 
 	it('fails while another Worker version answers', async () => {
 		stagingApi(info);
-		served = '11111111-2222-4333-8444-555555555555';
+		served = EARLIER;
 		await expect(smokePublic(publicOptions, publicFetch as typeof fetch)).rejects.toThrow(
 			'did not start serving'
 		);
-		await expect(checkCanary(fixture, bindingFetch)).rejects.toThrow('another Worker version');
+		await expect(checkCanary(fixture, bindingFetch, { pauseMs: 0 })).rejects.toThrow(
+			'another Worker version'
+		);
 		await expect(
 			smokePublic({ ...publicOptions, version: '' }, publicFetch as typeof fetch)
 		).rejects.toThrow('RELEASE_VERSION');
+	});
+
+	it('resends requests that the earlier version still answers', async () => {
+		stagingApi(info);
+		stale = 3;
+		await smokePublic({ ...publicOptions, settle: { pauseMs: 0 } }, publicFetch as typeof fetch);
+		expect(stale).toBe(0);
+		stale = 3;
+		await checkCanary(fixture, bindingFetch, { pauseMs: 0 });
+		expect(stale).toBe(0);
+		stale = 30;
+		await expect(checkCanary(fixture, bindingFetch, { pauseMs: 0 })).rejects.toThrow(
+			'another Worker version'
+		);
 	});
 
 	it('fails when the refusals come from an outage rather than auth or scope', async () => {
@@ -410,6 +432,11 @@ describe('checker lifecycle', () => {
 			if (scenario === 'wrong-version') served = wrongVersion;
 			return checker.fetch(request, { ...bindings, RELEASE_WORKER: { fetch: bindingFetch } });
 		});
+		// The Worker resends wrong-version answers; skip its default pauses between attempts.
+		if (scenario === 'wrong-version') {
+			vi.stubGlobal('setTimeout', (resume: () => void) => setImmediate(resume));
+			bindingFetch.mockClear();
+		}
 		const result = runChecker({
 			...fixture,
 			account,
@@ -422,6 +449,7 @@ describe('checker lifecycle', () => {
 		});
 		if (expectedError) await expect(result).rejects.toThrow(expectedError);
 		else await expect(result).resolves.toBeUndefined();
+		if (scenario === 'wrong-version') expect(bindingFetch).toHaveBeenCalledTimes(30);
 		if (scenario === 'trigger-timeout') expect(fetchTrigger).toHaveBeenCalledTimes(1);
 		expect(api.mock.calls.slice(-2)).toEqual([
 			[scriptPath, { method: 'DELETE', allowMissingWorker: true }],
