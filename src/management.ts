@@ -1,7 +1,7 @@
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { Core, KofraError, type CallOptions } from '../content/sdk/core.ts';
-import { resources } from '../content/sdk/operations.ts';
+import { resources, UsageApi } from '../content/sdk/operations.ts';
 import { errorsByCode } from './content';
 import { stripControls } from './sanitize';
 import { cacheToolSchema } from './tool-schema';
@@ -116,25 +116,26 @@ const key = z.object({
 	created_at: timestamp,
 	last_used_at: timestamp.nullable()
 });
+const usageCount = z.int64().nonnegative();
 const currentUsage = z.object({
 	as_of: timestamp,
-	stored_bytes: count,
-	object_count: count,
-	storage_limit_bytes: count.nullable(),
+	stored_bytes: usageCount,
+	object_count: usageCount,
+	storage_limit_bytes: usageCount.nullable(),
 	over_limit: z.object({ since: timestamp, deadline_at: timestamp.nullable() }).nullable(),
 	upload_24h: z.object({
-		limit_bytes: count.nullable(),
-		used_bytes: count,
-		remaining_bytes: count.nullable(),
+		limit_bytes: usageCount.nullable(),
+		used_bytes: usageCount,
+		remaining_bytes: usageCount.nullable(),
 		resets_at: timestamp
 	}),
 	downloads: z.object({
 		period_start: timestamp,
-		allowance_bytes: count.nullable(),
-		used_bytes: count,
-		over_bytes: count
+		allowance_bytes: usageCount.nullable(),
+		used_bytes: usageCount,
+		over_bytes: usageCount
 	}),
-	open_uploads: z.object({ count, limit: count })
+	open_uploads: z.object({ count: usageCount, limit: usageCount })
 });
 const usageDay = z.object({
 	day: date,
@@ -223,14 +224,24 @@ const BILLING_NEXT_STEP: ReadonlyMap<string, string> = new Map([
 // Kofra request IDs: "req_" and 26 lowercase Crockford base32 characters.
 const REQUEST_ID = /^req_[0-9a-hjkmnp-tv-z]{26}$/;
 
-function safeError(error: unknown, operation: 'read' | 'write'): CallToolResult {
-	const text = errorText(error, operation);
-	if (error instanceof KofraError && REQUEST_ID.test(error.requestId))
-		return fail(`${text} Kofra request ID: ${error.requestId}.`);
+function safeError(
+	error: unknown,
+	operation: 'read' | 'write',
+	retryAfter?: number
+): CallToolResult {
+	let text = errorText(error, operation, retryAfter);
+	if (error instanceof KofraError) {
+		const retryable =
+			errorsByCode.get(error.code)?.retryable ??
+			(error.retryable === true && (error.status === 429 || error.status === 503));
+		if (retryable && retryAfter !== undefined)
+			text += ` Retry-After is ${retryAfter} ${retryAfter === 1 ? 'second' : 'seconds'}.`;
+		if (REQUEST_ID.test(error.requestId)) text += ` Kofra request ID: ${error.requestId}.`;
+	}
 	return fail(text);
 }
 
-function errorText(error: unknown, operation: 'read' | 'write'): string {
+function errorText(error: unknown, operation: 'read' | 'write', retryAfter?: number): string {
 	if (error instanceof KofraError) {
 		const entry = errorsByCode.get(error.code);
 		if (entry) {
@@ -242,8 +253,12 @@ function errorText(error: unknown, operation: 'read' | 'write'): string {
 		if (error.status === 403)
 			return 'Kofra refused this action. Check the token scope and workspace permissions.';
 		if (operation === 'read') {
+			if (error.retryable === false && (error.status === 429 || error.status === 503))
+				return 'Kofra could not complete this read. Do not repeat the same request.';
 			if (error.status === 429)
 				return 'Kofra is limiting requests. Wait before retrying this read once.';
+			if (error.status === 503 && error.retryable === true && retryAfter !== undefined)
+				return 'Kofra is temporarily unavailable. Wait before retrying this read once.';
 			if (error.status === 502 || error.status === 503 || error.status === 504)
 				return 'Kofra is temporarily unavailable. Wait briefly, then retry this read once.';
 		}
@@ -275,7 +290,33 @@ function parse<Output extends z.ZodType, Response>(
 	return z.parse<Output>(output, response);
 }
 
-function callOptions(signal: AbortSignal, idempotencyKey?: string): CallOptions {
+// JSON.parse has already checked the token's syntax. Shift the decimal point
+// on the source digits so neither rounding nor underflow can hide a fraction.
+function usageInteger(source: string): bigint | undefined {
+	const [mantissa = '', exponent = '0'] = source.split(/[eE]/);
+	const [whole = '', fraction = ''] = mantissa.split('.');
+	const digits = whole + fraction;
+	const first = digits.search(/[1-9]/);
+	if (first === -1) return 0n;
+	if (digits.startsWith('-')) return undefined;
+
+	const end = whole.length + Number(exponent);
+	const width = end - first;
+	if (width < 1 || width > 19 || /[1-9]/.test(digits.slice(end))) return undefined;
+	return BigInt(digits.slice(first, end).padEnd(width, '0'));
+}
+
+function reviveUsageNumber(_field: string, value: unknown, context?: { source?: string }) {
+	if (typeof value !== 'number') return value;
+	return context?.source && usageInteger(context.source);
+}
+
+function serializeInteger(_field: string, value: unknown) {
+	if (typeof value !== 'bigint') return value;
+	return (JSON as JSON & { rawJSON(value: string): unknown }).rawJSON(value.toString());
+}
+
+function callOptions(signal: AbortSignal, idempotencyKey?: string) {
 	return { signal: AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]), idempotencyKey };
 }
 
@@ -285,7 +326,19 @@ export function registerManagementTools(
 	origin: string,
 	transport: typeof fetch
 ): void {
-	const api = resources(new Core({ token, baseUrl: origin, maxRetries: 0, fetch: transport }));
+	// The SDK forwards each call's signal but omits response headers from KofraError.
+	const delays = new WeakMap<AbortSignal, number>();
+	const fetch: typeof transport = async (input, init) => {
+		const response = await transport(input, init);
+		const value = response.headers.get('Retry-After');
+		if (!response.ok && init?.signal && value && /^\d+$/.test(value)) {
+			const seconds = Number(value);
+			if (Number.isSafeInteger(seconds)) delays.set(init.signal, seconds);
+		}
+		return response;
+	};
+	const config = { token, baseUrl: origin, maxRetries: 0, fetch };
+	const api = resources(new Core(config));
 	const verifyToken = (options: CallOptions) => api.tokens.verify({}, options);
 
 	async function run(
@@ -294,23 +347,25 @@ export function registerManagementTools(
 		call: (options: CallOptions) => Promise<unknown>,
 		idempotencyKey?: string
 	): Promise<CallToolResult> {
+		const options = callOptions(signal, idempotencyKey);
 		try {
-			const text = JSON.stringify(await call(callOptions(signal, idempotencyKey)));
+			const text = JSON.stringify(await call(options), serializeInteger);
 			if (text.includes(token)) return safeError(undefined, operation);
 			return { content: [{ type: 'text', text }] };
 		} catch (error) {
-			return safeError(error, operation);
+			return safeError(error, operation, delays.get(options.signal));
 		}
 	}
 
 	async function keyHandoff(signal: AbortSignal, action: string): Promise<CallToolResult> {
+		const options = callOptions(signal);
 		try {
-			const info = parse(tokenInfo, await verifyToken(callOptions(signal)));
+			const info = parse(tokenInfo, await verifyToken(options));
 			if (!info.scopes.includes('keys:write'))
 				return fail('insufficient_scope: This action requires keys:write.');
 			return fail(action);
 		} catch (error) {
-			return safeError(error, 'read');
+			return safeError(error, 'read', delays.get(options.signal));
 		}
 	}
 
@@ -455,9 +510,25 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(_args, { mcpReq }) =>
-			run('read', mcpReq.signal, async (options) =>
-				parse(currentUsage, await api.usage.get({}, options))
-			)
+			run('read', mcpReq.signal, async (options) => {
+				let original: Response | undefined;
+				const usage = new UsageApi(
+					new Core({
+						...config,
+						async fetch(input, init) {
+							const response = await config.fetch(input, init);
+							if (response.ok) original = response.clone();
+							return response;
+						}
+					})
+				);
+				const snapshot = await usage.get({}, options);
+				if (!original) throw new Error('Missing usage response');
+				return parse<typeof currentUsage, typeof snapshot>(
+					currentUsage,
+					JSON.parse(await original.text(), reviveUsageNumber)
+				);
+			})
 	);
 
 	server.registerTool(
