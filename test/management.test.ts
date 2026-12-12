@@ -189,6 +189,73 @@ describe('management tool execution', () => {
 		}
 	);
 
+	it.each([
+		[429, '89', true],
+		[503, '97', true],
+		[429, '89', false],
+		[503, '97', false],
+		[429, undefined, false],
+		[503, undefined, false]
+	] as const)(
+		'respects retryability for an unfamiliar %i problem with Retry-After %s and retryable=%s',
+		async (status, delay, retryable) => {
+			const requests = upstream(() =>
+				Response.json(
+					{ status, code: 'temporary_queue_limit', retryable, detail: TOKEN },
+					{ status, headers: delay ? { 'Retry-After': delay } : {} }
+				)
+			);
+			const client = await connect('modern', AUTH);
+			try {
+				const result = await client.callTool({ name: 'usage_current', arguments: {} });
+				expect(result.isError).toBe(true);
+				expect(result.content).toEqual([
+					{
+						type: 'text',
+						text: retryable
+							? expect.stringContaining(`Retry-After is ${delay} seconds.`)
+							: expect.not.stringMatching(/retry|try again/i)
+					}
+				]);
+				expect(JSON.stringify(result)).not.toContain(TOKEN);
+				expect(requests).toHaveLength(1);
+			} finally {
+				await client.close();
+			}
+		}
+	);
+
+	it('reports only valid Retry-After seconds for the matching call', async () => {
+		const requests = upstream((request) => {
+			const read = request.method === 'GET';
+			const response = read ? problem(429, 'rate_limited') : problem(409, 'idempotency_key_in_use');
+			response.headers.set(
+				'Retry-After',
+				read ? '37' : (request.headers.get('Idempotency-Key') ?? '')
+			);
+			return response;
+		});
+		const client = await connect('modern', AUTH);
+		try {
+			const write = (value: string) =>
+				client.callTool({
+					name: 'bucket_create',
+					arguments: { name: 'backups', idempotency_key: value }
+				});
+			const [read, busy, malformed] = await Promise.all([
+				client.callTool({ name: 'usage_current', arguments: {} }),
+				write('13'),
+				write('13-private-marker')
+			]);
+			expect(read.content).toEqual([{ type: 'text', text: expect.stringContaining('37 seconds') }]);
+			expect(busy.content).toEqual([{ type: 'text', text: expect.stringContaining('13 seconds') }]);
+			expect(JSON.stringify(malformed)).not.toMatch(/private-marker|13 seconds|37 seconds/);
+			expect(requests).toHaveLength(3);
+		} finally {
+			await client.close();
+		}
+	});
+
 	it('quotes a well-formed Kofra request ID in errors so support can trace them', async () => {
 		const ID = 'req_01jd3k9v6q2m8x4t7r5n0b1c2d';
 		const withId = (status: number, code: string, requestId: string) =>
@@ -499,6 +566,56 @@ describe('management tool execution', () => {
 			);
 		} finally {
 			await Promise.all([allowed.close(), denied.close()]);
+		}
+	});
+
+	it.each([
+		['1e16', '10000000000000000'],
+		['9007199254740992', '9007199254740992'],
+		['9007199254740992.0', '9007199254740992'],
+		['9007199254740993', '9007199254740993'],
+		['9223372036854775807', '9223372036854775807'],
+		['9.223372036854775807e18', '9223372036854775807'],
+		['9223372036854775808', undefined],
+		['9007199254740992.1', undefined],
+		['9007199254740990.5', undefined],
+		['-1e-400', undefined],
+		['"9007199254740993"', undefined]
+	] as const)('checks the exact storage limit %s before rounding', async (value, expected) => {
+		const body = JSON.stringify(USAGE).replace(
+			'"storage_limit_bytes":null',
+			`"storage_limit_bytes":${value}`
+		);
+		upstream(() => new Response(body));
+		const client = await connect('modern', AUTH);
+		try {
+			const result = await client.callTool({ name: 'usage_current', arguments: {} });
+			expect(Boolean(result.isError)).toBe(expected === undefined);
+			if (expected !== undefined) {
+				const [part] = result.content;
+				if (part?.type !== 'text') throw new Error('Expected a usage snapshot');
+				expect(part.text).toContain(`"storage_limit_bytes":${expected},`);
+			}
+		} finally {
+			await client.close();
+		}
+	});
+
+	it('preserves exact usage counters alongside a null storage limit', async () => {
+		const body = JSON.stringify(USAGE)
+			.replace('"stored_bytes":1024', '"stored_bytes":9007199254740993')
+			.replace('"used_bytes":512', '"used_bytes":9.007199254740993e15');
+		upstream(() => new Response(body));
+		const client = await connect('modern', AUTH);
+		try {
+			const result = await client.callTool({ name: 'usage_current', arguments: {} });
+			const [part] = result.content;
+			if (part?.type !== 'text') throw new Error('Expected a usage snapshot');
+			expect(part.text).toContain('"stored_bytes":9007199254740993,');
+			expect(part.text).toContain('"used_bytes":9007199254740993,');
+			expect(part.text).toContain('"storage_limit_bytes":null,');
+		} finally {
+			await client.close();
 		}
 	});
 
