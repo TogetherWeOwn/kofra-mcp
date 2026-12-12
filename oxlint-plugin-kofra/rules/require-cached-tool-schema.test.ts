@@ -1279,6 +1279,7 @@ for (const field of ["inputSchema", "outputSchema", "ready"]) {
 const bothRaw =
   "const readOutput = z.object({}); const both = { inputSchema: readInput, outputSchema: readOutput };";
 const compareWorkspace = "Object.is(workspace, undefined)";
+const optionalOrigin = 'workspace?.origin.startsWith("http://")';
 rule.valid(
   "skips both nullish schema fallbacks after a direct Boolean call",
   registration(
@@ -1290,6 +1291,8 @@ rule.valid(
 
 for (const [setup, test, operator] of [
   ["", compareWorkspace, "||"],
+  ["", optionalOrigin, "??"],
+  ["", 'workspace?.["origin"]["startsWith"]("http://")', "??"],
   ["", `workspace ? ${compareWorkspace} : undefined`, "??"],
   ["const Object = { is: () => undefined };", "Object.is()", "??"],
   ["const custom = { startsWith: () => undefined };", 'custom.startsWith("x")', "??"],
@@ -1316,6 +1319,52 @@ rule.invalid(
      workspace ??= { origin: "" };
      if (workspace === undefined) active = shared.inputSchema;`,
     "inputSchema: active",
+    optionalWorkspace,
+  ),
+);
+
+for (const [setup, flag, field, fallback] of [
+  ["", optionalOrigin, "inputSchema", "readInput"],
+  ["", optionalOrigin, "outputSchema", "readOutput"],
+  [`const enabled = ${optionalOrigin};`, "enabled", "inputSchema", "readInput"],
+  ["", 'workspace?.origin.startsWith?.("http://")', "inputSchema", "readInput"],
+  ["", 'workspace && workspace.origin.startsWith("http://")', "inputSchema", "readInput"],
+] as const) {
+  rule.invalid(
+    `checks the ${field} fallback when ${flag} is missing`,
+    registration(
+      `const readOutput = z.object({}); ${setup} let selected = ${flag} && shared;
+       selected ??= { ...shared, ${field}: ${fallback} };`,
+      "...selected",
+      optionalWorkspace,
+    ),
+    (output) => assert.include(output, `Define ${field}`),
+  );
+}
+
+for (const [flag, fallback] of [
+  [`Boolean(${optionalOrigin})`, "raw"],
+  [`workspace ? ${optionalOrigin} : true`, "raw"],
+  [optionalOrigin, "shared"],
+  [optionalOrigin, "workspace ? raw : shared"],
+]) {
+  rule.valid(
+    `accepts ${fallback} when ${flag} can only select shared schemas`,
+    registration(
+      `${raw} let selected = ${flag} && shared; selected ??= ${fallback};`,
+      "...selected",
+      optionalWorkspace,
+    ),
+  );
+}
+
+rule.valid(
+  "distinguishes a false string test from a skipped call after filling missing options",
+  registration(
+    `${raw} let selected = ${optionalOrigin} && shared;
+     selected ??= shared;
+     selected ||= workspace ? shared : raw;`,
+    "...selected",
     optionalWorkspace,
   ),
 );

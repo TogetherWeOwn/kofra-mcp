@@ -371,6 +371,15 @@ export default defineRule({
         return node.arguments[0];
     }
 
+    function optionalReceiver(node: ESTree.Node) {
+      if (node.type !== "CallExpression" || node.parent.type !== "ChainExpression") return;
+      let member: ESTree.Node | undefined = node.callee;
+      while (member?.type === "MemberExpression") {
+        if (member.optional && objectParameter(resolve(member.object))) return member.object;
+        member = Option.getOrUndefined(unwrapExpression(member.object));
+      }
+    }
+
     function definednessTest(subject: ESTree.Node) {
       let test = subject;
       if (subject.type === "CallExpression" && !subject.arguments.length) {
@@ -672,7 +681,7 @@ export default defineRule({
               : read(receiver, guards, part, property);
         }
       } else if (
-        // Predicates produce a defined Boolean even under a schema-named key.
+        // A predicate returns a Boolean only on paths where the call runs.
         typeof part === "function" &&
         (value.type === "BinaryExpression" ||
           (value.type === "UnaryExpression" && value.operator === "!") ||
@@ -681,10 +690,15 @@ export default defineRule({
             !value.optional &&
             onlyHelper(value.callee, guards, "predicate")))
       ) {
-        const { yes, no } = branches(value, undefined);
+        const receiver = optionalReceiver(value);
+        let { yes, no } = branches(value, undefined);
+        if (receiver) {
+          if (yes) yes = assume(yes, receiver, true);
+          if (no) no = assume(no, receiver, true);
+        }
         if (yes) part("truthy", yes);
         if (no) part("falsy", no);
-        remaining = undefined;
+        remaining = receiver ? assume(guards, receiver, false) : undefined;
       } else if (
         !key &&
         value.type === "CallExpression" &&
