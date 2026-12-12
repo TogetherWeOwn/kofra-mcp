@@ -854,3 +854,183 @@ rule.invalid(
   const inputSchema = selected(readInput);
   server.registerTool("docs_read", { inputSchema }, run);`,
 );
+
+for (const [flag, valid] of [
+  ["const { enabled } = { enabled: false };", false],
+  ["const { enabled } = { enabled: true };", true],
+  ["const { enabled }: { enabled?: boolean } = {};", true],
+  ["const enabled: boolean | undefined = false;", false],
+  ["const { enabled } = { enabled: null };", false],
+] as const) {
+  const expectCache = valid ? rule.valid : rule.invalid;
+  expectCache(
+    `checks the named helper after an undefined check on ${flag}`,
+    `import { cacheToolSchema } from "./tool-schema";
+    ${flag}
+    let prepare = enabled ? cacheToolSchema : schema => schema;
+    if (enabled === undefined) prepare = cacheToolSchema;
+    const selected = prepare;
+    server.registerTool("docs_read", { inputSchema: selected(readInput) }, run);`,
+  );
+  expectCache(
+    `checks the namespace after an undefined check on ${flag}`,
+    `import * as helpers from "./tool-schema";
+    ${flag}
+    let tools = enabled ? helpers : { cacheToolSchema: schema => schema };
+    if (enabled === undefined) tools = helpers;
+    const selected = tools.cacheToolSchema;
+    server.registerTool("docs_read", { inputSchema: selected(readInput) }, run);`,
+  );
+}
+
+rule.invalid(
+  "keeps a defined false flag when only a truthy flag restores the cache",
+  `import { cacheToolSchema } from "./tool-schema";
+  const { enabled } = { enabled: false };
+  let prepare = enabled !== undefined ? schema => schema : cacheToolSchema;
+  if (enabled) prepare = cacheToolSchema;
+  const selected = prepare;
+  server.registerTool("docs_read", { inputSchema: selected(readInput) }, run);`,
+);
+
+rule.valid(
+  "restores the cache under the inverse of the captured flag",
+  `import { cacheToolSchema } from "./tool-schema";
+  const { enabled } = { enabled: false };
+  let prepare = enabled ? cacheToolSchema : schema => schema;
+  if (!enabled) prepare = cacheToolSchema;
+  const selected = prepare;
+  server.registerTool("docs_read", { inputSchema: selected(readInput) }, run);`,
+);
+
+function registration(setup: string, fields: string) {
+  return `const readInput = z.object({});
+  const shared = { inputSchema: cacheToolSchema(readInput), outputSchema: cacheToolSchema(readOutput) };
+  function register(server, workspace) {
+    ${setup}
+    server.registerTool("docs_read", { ...shared, ${fields} }, run);
+  }`;
+}
+
+const own = "const patch = { inputSchema: workspace && shared.inputSchema };";
+const omitted = "const patch = workspace ? shared : {};";
+const raw = "const raw = { ...shared, inputSchema: readInput };";
+const overShared = "{ ...shared, ...patch }";
+const overRaw = "{ ...raw, ...patch }";
+const explicit = "{ ...shared, inputSchema: patch.inputSchema }";
+
+for (const [name, setup, source, fallback, valid] of [
+  ["an own undefined value", own, overShared, "readInput", false],
+  ["an omitted key", omitted, overShared, "readInput", true],
+  ["an explicit field", own, explicit, "readInput", false],
+  ["an overwritten raw field", raw + own, overRaw, "shared.inputSchema", true],
+  ["a retained raw field", raw + omitted, overRaw, "shared.inputSchema", false],
+] as const) {
+  const expectCache = valid ? rule.valid : rule.invalid;
+  expectCache(
+    `checks a destructuring default with ${name}`,
+    registration(
+      `${setup} const { inputSchema: active = ${fallback} } = ${source};`,
+      "inputSchema: active",
+    ),
+  );
+}
+
+for (const [name, setup, source, initial, fallback, valid] of [
+  ["a shared spread", own, overShared, "readInput", "cacheToolSchema(readInput)", false],
+  ["a raw spread", raw + own, overRaw, "shared.inputSchema", "shared.inputSchema", true],
+  ["an explicit field", own, explicit, "readInput", "cacheToolSchema(readInput)", false],
+] as const) {
+  const expectCache = valid ? rule.valid : rule.invalid;
+  expectCache(
+    `checks an assignment default after ${name}`,
+    registration(
+      `${setup} let active = ${initial}; ({ inputSchema: active = ${fallback} } = ${source});`,
+      "inputSchema: active",
+    ),
+  );
+}
+
+const present = "let { inputSchema: active }: Partial<typeof shared> = shared;";
+for (const [setup, guard, valid] of [
+  [present, "active", true],
+  [
+    "let { inputSchema: active } = { inputSchema: workspace && shared.inputSchema };",
+    "active",
+    false,
+  ],
+  [present, "active !== undefined", true],
+  ["let active; ({ inputSchema: active } = shared);", "active", true],
+] as const) {
+  const expectCache = valid ? rule.valid : rule.invalid;
+  expectCache(
+    `checks the remaining fallback after ${setup} if (${guard})`,
+    registration(
+      `${setup} if (${guard}) active = shared.inputSchema;`,
+      "inputSchema: active ?? readInput",
+    ),
+  );
+}
+
+const localOutput = "{ ...shared, outputSchema: cacheToolSchema(readOutput) }";
+for (const [declaration, convert] of [
+  ["", "Boolean"],
+  ["", "globalThis.Boolean"],
+  ["const enabled = Boolean;", "enabled"],
+]) {
+  const choose = `${declaration} let selected = ${convert}(workspace) && shared;`;
+  rule.invalid(
+    `checks the OR fallback after ${convert}(workspace)`,
+    registration(`${choose} selected ||= ${localOutput};`, "...selected"),
+    (output) => assert.include(output, "Define outputSchema"),
+  );
+  rule.invalid(
+    `keeps the previous spread after ${convert}(workspace) short circuits`,
+    registration(`${raw} ${choose} selected &&= shared;`, "...raw, ...selected"),
+    (output) => assert.include(output, "Define inputSchema"),
+  );
+  rule.valid(
+    `skips the nullish fallback after ${convert}(workspace)`,
+    registration(`${choose} selected ??= ${localOutput};`, "...selected"),
+  );
+}
+
+for (const guard of ["if (!workspace)", "if (!selected)", ""]) {
+  rule.valid(
+    `covers the raw spread with ${guard} selected ||= shared`,
+    registration(
+      `${raw} let selected = !!workspace && shared; ${guard} selected ||= shared;`,
+      "...raw, ...selected",
+    ),
+  );
+}
+
+for (const [source, input] of [
+  ["workspace?.origin", "enabled ? readInput : shared.inputSchema"],
+  ["hasWorkspace()", "enabled ? shared.inputSchema : readInput"],
+]) {
+  rule.invalid(
+    `keeps both outcomes of a flag captured from ${source}`,
+    registration(
+      `const hasWorkspace = () => !!workspace; const { enabled } = { enabled: ${source} };`,
+      `inputSchema: ${input}`,
+    ),
+  );
+}
+
+rule.valid(
+  "correlates an aliased Boolean with the operand that restores the spread",
+  registration(
+    `${raw} const convert = globalThis.Boolean; let selected = convert(workspace) && shared;
+     if (!workspace) selected ||= shared;`,
+    "...raw, ...selected",
+  ),
+);
+
+rule.valid(
+  "uses a conditional choice to rule out an earlier spread after restoration",
+  registration(
+    `${raw} let selected = workspace ? shared : undefined; if (!selected) selected ??= shared;`,
+    "...raw, ...selected",
+  ),
+);

@@ -256,6 +256,24 @@ export default defineRule({
       return kinds.size === 1 && kinds.has(expected);
     }
 
+    function booleanOperand(node: ESTree.Node) {
+      if (node.type !== "CallExpression" || node.arguments.length !== 1) return;
+      const callee = resolve(node.callee);
+      if (callee.type === "Identifier") {
+        if (callee.name === "Boolean" && !declarationOf(callee)) return node.arguments[0];
+        return;
+      }
+      if (
+        (callee.type !== "MemberExpression" && callee.type !== "Property") ||
+        propertyName(callee) !== "Boolean"
+      )
+        return;
+      const receiver = receiverOf(callee);
+      const global = receiver && resolve(receiver);
+      if (global?.type === "Identifier" && global.name === "globalThis" && !declarationOf(global))
+        return node.arguments[0];
+    }
+
     function definednessTest(subject: ESTree.Node) {
       let test = subject;
       if (subject.type === "CallExpression" && !subject.arguments.length) {
@@ -281,11 +299,16 @@ export default defineRule({
       let subject = resolve(node);
       const seen = new Set<ESTree.Node>();
       let value = truthy;
-      while (subject.type === "UnaryExpression" && subject.operator === "!") {
-        if (seen.has(subject)) return guards;
+      while (!seen.has(subject)) {
         seen.add(subject);
-        value = !value;
-        subject = resolve(subject.argument);
+        if (subject.type === "UnaryExpression" && subject.operator === "!") {
+          value = !value;
+          subject = resolve(subject.argument);
+        } else {
+          const operand = booleanOperand(subject);
+          if (!operand) break;
+          subject = resolve(operand);
+        }
       }
       const comparison = definednessTest(subject);
       if (comparison?.operator === "===") value = !value;
@@ -294,7 +317,11 @@ export default defineRule({
       const capture = comparison === subject ? resolve(test) : subject;
       // A saved expression has one result. Distinct calls must not share a fact by spelling.
       let key = "expression" + subject.start;
-      if (capture.type === "Property") key = "expression" + capture.start;
+      const captured =
+        capture.type === "Property" ||
+        capture.type === "LogicalExpression" ||
+        capture.type === "ConditionalExpression";
+      if (captured) key = (comparison ? "defined" : "truthy") + capture.start;
       else if (test.type === "Identifier") {
         const binding = bindingOf(test);
         const definition = binding?.defs[0];
@@ -312,6 +339,20 @@ export default defineRule({
       const known = guards.get(key);
       if (known !== undefined) return known === value ? guards : undefined;
       const facts = new Map(guards).set(key, value);
+      if (captured && !visiting.has(capture)) {
+        // Test the value at the capture site. False and null are both defined.
+        const field = capture.type === "Property" ? propertyName(capture) : undefined;
+        let selected: Guards | undefined;
+        const missing = check(
+          capture,
+          field === "inputSchema" || field === "outputSchema" ? field : undefined,
+          (kind, path) => {
+            if ((!!comparison || kind === "truthy") === value) selected = join(selected, path);
+          },
+          facts,
+        );
+        return value ? selected : join(selected, missing);
+      }
       const source = subject.type === "Identifier" ? sources(subject)[0] : undefined;
       const write = source?.value ?? subject;
       if (write.type !== "AssignmentExpression") return facts;
@@ -349,16 +390,17 @@ export default defineRule({
     const reported = new Set<ESTree.Node>();
     const visiting = new Set<ESTree.Node>();
 
+    type SchemaKey = "inputSchema" | "outputSchema";
     type Selection =
       | "options"
       | "schema"
       | ((kind: "truthy" | "falsy" | "null", path: Guards) => void)
-      | { property: string; next: Selection };
+      | { property: string; next: Selection; missing: Guards | undefined };
 
     // Return the paths that still need a schema. A fallback or earlier spread only applies there.
     function check(
       node: ESTree.Node,
-      key: string,
+      key: SchemaKey | undefined,
       part: Selection,
       guards: Guards = new Map(),
     ): Guards | undefined {
@@ -368,9 +410,18 @@ export default defineRule({
       function visit(child: ESTree.Node, path: Guards, selection = part) {
         return check(child, key, selection, path);
       }
+      function read(child: ESTree.Node, path: Guards, next: Selection, property?: string) {
+        if (!property) return visit(child, path, next);
+        const projection: Selection = { property, next, missing: undefined };
+        const absent = visit(child, path, projection);
+        return join(absent, projection.missing);
+      }
       function checkProperty(property: ESTree.Node, selected: Guards) {
-        const missing = visit(property, selected, typeof part === "object" ? part.next : "schema");
-        return part === "options" ? undefined : missing;
+        // An own key stops the spread search even when its value is undefined.
+        if (typeof part === "object") {
+          part.missing = join(part.missing, visit(property, selected, part.next));
+        } else visit(property, selected, "schema");
+        return undefined;
       }
       // Probe the whole operand before selecting a field. False survives ?? but
       // not ||, and only undefined activates a destructuring default.
@@ -378,15 +429,15 @@ export default defineRule({
         left: ESTree.Node,
         right: ESTree.Node,
         operator: LogicalOperator | "default",
-        selection: (next: Selection) => Selection = (next) => next,
+        property?: string,
       ) {
         let retained: Guards | undefined;
         let skipped: Guards | undefined;
         let replace: Guards | undefined;
-        const missing = visit(
+        const missing = read(
           left,
           guards,
-          selection((kind, path) => {
+          (kind, path) => {
             const assign =
               operator === "&&="
                 ? kind === "truthy"
@@ -397,17 +448,24 @@ export default defineRule({
             else if (typeof part === "function") part(kind, path);
             else if (kind === "truthy") retained = join(retained, path);
             else skipped = join(skipped, path);
-          }),
+          },
+          property,
         );
         if (operator === "&&=") skipped = join(skipped, missing);
         else replace = join(replace, missing);
         return join(
           skipped,
-          join(
-            retained && visit(left, retained, selection(part)),
-            replace && visit(right, replace),
-          ),
+          join(retained && read(left, retained, part, property), replace && visit(right, replace)),
         );
+      }
+
+      function unknownValue(path: Guards) {
+        let target = part;
+        while (typeof target === "object") target = target.next;
+        if (typeof target === "function") {
+          target("truthy", path);
+          if (!key) target("falsy", path);
+        }
       }
 
       visiting.add(value);
@@ -422,36 +480,38 @@ export default defineRule({
         });
         if (
           pending &&
-          typeof part === "function" &&
           value.name !== "undefined" &&
           declarationOf(value)?.type !== "VariableDeclarator"
         )
-          part("truthy", pending);
+          unknownValue(pending);
         remaining = join(missing, pending);
       } else if (value.type === "MemberExpression" || value.type === "Property") {
         const property = propertyName(value);
         const receiver = receiverOf(value);
-        if (property && receiver && (value.type !== "Property" || assume(guards, value, true))) {
-          const select = (next: Selection) => ({ property, next });
+        if (property && receiver) {
           remaining =
             value.type === "Property" && value.value.type === "AssignmentPattern"
-              ? logical(receiver, value.value.right, "default", select)
-              : visit(receiver, guards, select(part));
+              ? logical(receiver, value.value.right, "default", property)
+              : read(receiver, guards, part, property);
         }
       } else if (
         typeof part === "function" &&
         (value.type === "BinaryExpression" ||
           (value.type === "UnaryExpression" && value.operator === "!") ||
-          (value.type === "CallExpression" &&
-            value.callee.type === "Identifier" &&
-            value.callee.name === "Boolean" &&
-            !declarationOf(value.callee)))
+          booleanOperand(value))
       ) {
         const yes = assume(guards, value, true);
         const no = assume(guards, value, false);
         if (yes) part("truthy", yes);
         if (no) part("falsy", no);
         remaining = undefined;
+      } else if (
+        !key &&
+        value.type === "CallExpression" &&
+        !onlyHelper(value.callee, guards, "cache")
+      ) {
+        // A flag from an opaque call can be falsy or absent, unlike a schema object.
+        unknownValue(guards);
       } else if (
         typeof part === "function" &&
         (value.type === "ObjectExpression" ||
