@@ -13,9 +13,9 @@ rule.invalid(
 );
 
 rule.invalid(
-  "rejects a cache created for each server",
+  "rejects a cache created for each server even with satisfies",
   `function register(server) {
-    const inputSchema = cacheToolSchema(paging);
+    const inputSchema = cacheToolSchema(paging) satisfies StandardSchemaWithJSON;
     server.registerTool("buckets_list", { inputSchema }, run);
   }`,
 );
