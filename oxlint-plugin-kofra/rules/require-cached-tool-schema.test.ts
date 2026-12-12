@@ -64,6 +64,17 @@ rule.invalid(
 );
 
 rule.invalid(
+  "rejects an alias of a guarded per-server cache",
+  `function register(server, workspace) {
+    const prepared = !workspace && cacheToolSchema(readInput);
+    const publicInput = prepared;
+    server.registerTool("docs_read", {
+      ...(publicInput && { inputSchema: publicInput }),
+    }, run);
+  }`,
+);
+
+rule.invalid(
   "keeps the schema selected by the opposite guard",
   `const details = { inputSchema: z.object({}) };
   const shared = { inputSchema: cacheToolSchema(readInput) };
@@ -110,6 +121,18 @@ rule.valid(
   const shared = { inputSchema };
   server.registerTool("docs_read", { ...defaults, inputSchema }, run);
   server.registerTool("docs_search", { ...defaults, ...shared }, run);`,
+);
+
+rule.valid(
+  "allows an alias of a guarded shared cache",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    const prepared = !workspace && shared;
+    const publicInput = prepared;
+    server.registerTool("docs_read", {
+      ...(publicInput && { inputSchema: publicInput }),
+    }, run);
+  }`,
 );
 
 rule.valid(

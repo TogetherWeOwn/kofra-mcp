@@ -64,6 +64,10 @@ export default defineRule({
       const schema = initializer(node);
       if (!schema || checked.has(schema)) return;
       checked.add(schema);
+      if (schema.type === "Identifier") {
+        if (isStableVariable(node) && isStableVariable(schema)) checkSchema(schema, key);
+        return;
+      }
       if (schema.type === "LogicalExpression" && schema.operator === "&&") {
         checkSchema(schema.right, key);
         return;
