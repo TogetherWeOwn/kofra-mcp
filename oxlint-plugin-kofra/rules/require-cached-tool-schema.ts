@@ -37,10 +37,11 @@ function isLogicalOperator(operator: string): operator is LogicalOperator {
 }
 
 function discardedRead(node: ESTree.Node, name: string) {
-  const member = node.parent;
+  const receiver = assignmentTarget(node);
+  const member = receiver.parent;
   if (
     member?.type !== "MemberExpression" ||
-    member.object !== node ||
+    member.object !== receiver ||
     propertyName(member) !== name
   )
     return false;
@@ -152,15 +153,19 @@ export default defineRule({
 
     type StringValue = "string" | "stringOrUndefined" | "stringOrNullish" | "unknown";
     const stringValues = new Map<string, StringValue>();
-    function stringReceiver(node: ESTree.Node, field?: string): StringValue {
+    function stringReceiver(
+      node: ESTree.Node,
+      field?: string,
+      absentRecord: StringValue = "stringOrUndefined",
+    ): StringValue {
       const source = resolve(node);
       // The same saved expression can occur on both sides of each successive choice.
       const site = source.type === "ObjectExpression" ? node : source;
-      const key = site.start + ":" + site.end + ":" + (field ?? "");
+      const key = site.start + ":" + site.end + ":" + absentRecord + ":" + (field ?? "");
       const known = stringValues.get(key);
       if (known !== undefined) return known;
       stringValues.set(key, "unknown");
-      const result = stringValue(node, source, field);
+      const result = stringValue(node, source, field, absentRecord);
       stringValues.set(key, result);
       return result;
     }
@@ -189,41 +194,51 @@ export default defineRule({
       )
         return "unknown";
 
-      // An uninitialized let starts undefined. A guarded write can retain its previous value.
-      let value: StringValue = "stringOrUndefined";
-      for (const write of sources(node).toReversed()) {
-        if (write.test && write.alternate === undefined) return "unknown";
-        const next = stringReceiver(write.value);
-        value = write.test ? stringChoice(value, next) : next;
-      }
-      return value;
+      // The initializer reaches the read only on paths left open by later writes.
+      let value: StringValue | undefined;
+      const pending = eachSource(node, undefined, new Map(), (write) => {
+        const next =
+          write.test && write.alternate === undefined ? "unknown" : stringReceiver(write.value);
+        value = value ? stringChoice(value, next) : next;
+      });
+      if (pending) return value ? stringChoice(value, "stringOrUndefined") : "stringOrUndefined";
+      return value ?? "unknown";
     }
 
-    function stringValue(node: ESTree.Node, source: ESTree.Node, field?: string): StringValue {
-      if (isUndefined(source)) return "stringOrUndefined";
+    function stringValue(
+      node: ESTree.Node,
+      source: ESTree.Node,
+      field: string | undefined,
+      absentRecord: StringValue,
+    ): StringValue {
+      if (isUndefined(source)) return absentRecord;
       if (source.type === "Literal" && source.value === null)
-        return field ? "stringOrUndefined" : "stringOrNullish";
+        return field ? absentRecord : "stringOrNullish";
       if (
         field &&
         source.type === "LogicalExpression" &&
         source.operator === "&&" &&
         objectParameter(resolve(source.left))
       )
-        return stringChoice("stringOrUndefined", stringReceiver(source.right, field));
-      if (
-        source.type === "ConditionalExpression" ||
-        (source.type === "LogicalExpression" && source.operator === "??") ||
-        (!field &&
-          source.type === "AssignmentExpression" &&
-          source.operator === "??=" &&
-          source.left.type === "Identifier")
-      ) {
-        const conditional = source.type === "ConditionalExpression";
-        const left = stringReceiver(conditional ? source.consequent : source.left, field);
-        if (!conditional && !field) return stringDefault(left, source.right);
-        const right = stringReceiver(conditional ? source.alternate : source.right, field);
-        return stringChoice(left, right);
+        return stringChoice(absentRecord, stringReceiver(source.right, field, absentRecord));
+      if (source.type === "ConditionalExpression")
+        return stringChoice(
+          stringReceiver(source.consequent, field, absentRecord),
+          stringReceiver(source.alternate, field, absentRecord),
+        );
+      if (field && source.type === "LogicalExpression" && source.operator === "??") {
+        // A missing record selects the fallback. A missing key on a present record does not.
+        const fallback = stringReceiver(source.right, field, absentRecord);
+        return stringChoice(stringReceiver(source.left, field, fallback), fallback);
       }
+      if (
+        !field &&
+        ((source.type === "LogicalExpression" && source.operator === "??") ||
+          (source.type === "AssignmentExpression" &&
+            source.operator === "??=" &&
+            source.left.type === "Identifier"))
+      )
+        return stringDefault(stringReceiver(source.left), source.right);
       if (field) {
         const member = literalMember(node, field);
         if (member === null) return "stringOrUndefined";
@@ -251,7 +266,9 @@ export default defineRule({
       const member = stringReceiver(receiver, name);
       // Unlike ??, a destructuring default preserves a null property.
       if (source.type === "Property" && source.value.type === "AssignmentPattern")
-        return member === "stringOrNullish" ? "unknown" : stringDefault(member, source.value.right);
+        return member === "stringOrNullish"
+          ? stringChoice(member, stringReceiver(source.value.right))
+          : stringDefault(member, source.value.right);
       if (
         source.type === "MemberExpression" &&
         source.optional &&

@@ -1576,6 +1576,19 @@ for (const [name, setup, field = "inputSchema"] of [
     "outputSchema",
   ],
   [
+    "exhaustive assignment",
+    'const readOutput = z.object({}); let endpoint: string; if (workspace) endpoint = workspace.origin; else endpoint = "http://";',
+    "outputSchema",
+  ],
+  [
+    "overwritten custom method",
+    `const readOutput = z.object({});
+     let endpoint: string | { startsWith: (prefix: string) => undefined } | undefined = { startsWith: () => undefined };
+     if (workspace) endpoint = workspace.origin; else endpoint = "http://";
+     endpoint ??= "http://";`,
+    "outputSchema",
+  ],
+  [
     "optional record",
     'const saved = workspace ? { origin: workspace.origin } : undefined; const endpoint = saved?.origin ?? "http://";',
   ],
@@ -1592,12 +1605,28 @@ for (const [name, setup, field = "inputSchema"] of [
     'const saved = workspace ? { origin: workspace.origin } : { origin: null }; const endpoint = saved.origin ?? "http://";',
   ],
   [
+    "record fallback",
+    'const saved = workspace ? { origin: workspace.origin } : null; const endpoint = (saved ?? { origin: "http://" }).origin;',
+  ],
+  [
+    "second fallback",
+    `const readOutput = z.object({});
+     const saved = workspace ? { origin: workspace.origin } : { origin: null };
+     const { origin: first = "http://" } = saved;
+     const endpoint = first ?? "http://";`,
+    "outputSchema",
+  ],
+  [
     "earlier source read",
     'const route = { origin: workspace?.origin }; const saved = route; void route.origin; const { origin: endpoint = "http://" } = saved;',
   ],
   [
     "earlier alias read",
     'const route = { origin: workspace?.origin }; const saved = route; void saved.origin; const { origin: endpoint = "http://" } = saved;',
+  ],
+  [
+    "asserted alias read",
+    'const route = { origin: workspace?.origin }; const saved = route; void saved!.origin; const { origin: endpoint = "http://" } = saved;',
   ],
   [
     "record alias",
