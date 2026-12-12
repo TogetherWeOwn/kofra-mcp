@@ -732,3 +732,125 @@ rule.valid(
   const inputSchema = prepare(readInput);
   server.registerTool("docs_read", { inputSchema }, run);`,
 );
+
+for (const setup of [
+  "let selected = !!workspace && shared;",
+  "let selected = Boolean(workspace) && shared;",
+  "let selected = workspace ? shared : false; selected &&= shared;",
+]) {
+  rule.invalid(
+    `keeps an earlier spread when false survives in ${setup}`,
+    `const shared = { inputSchema: cacheToolSchema(readInput) };
+    function register(server, workspace) {
+      ${setup}
+      selected ??= shared;
+      server.registerTool("docs_read", { inputSchema: z.object({}), ...selected }, run);
+    }`,
+  );
+  rule.valid(
+    `skips a nullish fallback when false survives in ${setup}`,
+    `const shared = { inputSchema: cacheToolSchema(readInput) };
+    function register(server, workspace) {
+      ${setup}
+      const options = selected ?? { inputSchema: cacheToolSchema(readInput) };
+      server.registerTool("docs_read", { ...shared, ...options }, run);
+    }`,
+  );
+}
+
+rule.invalid(
+  "uses an OR fallback after a nullish assignment retained false",
+  `const shared = { outputSchema: cacheToolSchema(readOutput) };
+  function register(server, workspace) {
+    let selected = workspace ? shared : false;
+    selected ??= shared;
+    selected ||= { outputSchema: cacheToolSchema(readOutput) };
+    server.registerTool("docs_read", { ...shared, ...selected }, run);
+  }`,
+);
+
+rule.valid(
+  "replaces a destructured schema on every path where it is truthy",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let { inputSchema: active } = { inputSchema: workspace && z.object({}) };
+    if (active) active = shared;
+    server.registerTool("docs_read", { inputSchema: active ?? shared }, run);
+  }`,
+);
+
+rule.valid(
+  "replaces an assigned schema on every path where it is defined",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let active;
+    ({ inputSchema: active } = { inputSchema: workspace && z.object({}) });
+    if (active !== undefined) active = shared;
+    server.registerTool("docs_read", { inputSchema: active ?? shared }, run);
+  }`,
+);
+
+rule.invalid(
+  "checks a destructuring default when an optional schema is missing",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    const { inputSchema: active = cacheToolSchema(readInput) } = { inputSchema: workspace && shared };
+    server.registerTool("docs_read", { inputSchema: active }, run);
+  }`,
+);
+
+rule.invalid(
+  "checks a logical replacement after a destructuring default",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let { inputSchema: active = shared } = { inputSchema: workspace && shared };
+    active &&= z.object({});
+    server.registerTool("docs_read", { inputSchema: active }, run);
+  }`,
+);
+
+rule.invalid(
+  "checks an assigned schema even when the destructuring default is shared",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let active = shared;
+    ({ inputSchema: active = shared } = { inputSchema: workspace && z.object({}) });
+    server.registerTool("docs_read", { inputSchema: active }, run);
+  }`,
+);
+
+for (const setup of [
+  "if (enabled) optional = cacheToolSchema; const selected = (optional ??= cacheToolSchema);",
+  "if (enabled) optional = cacheToolSchema; const selected = optional ?? cacheToolSchema;",
+  "optional = enabled ? cacheToolSchema : undefined; const selected = (optional ||= cacheToolSchema);",
+]) {
+  rule.valid(
+    `accepts the captured helper when either path supplies the cache in ${setup}`,
+    `import { cacheToolSchema } from "./tool-schema";
+    let optional;
+    ${setup}
+    const inputSchema = selected(readInput);
+    server.registerTool("docs_read", { inputSchema }, run);`,
+  );
+}
+
+rule.valid(
+  "accepts the captured namespace when either path supplies the cache",
+  `import * as helpers from "./tool-schema";
+  let tools = helpers;
+  let optional;
+  if (enabled) optional = tools;
+  const selected = (tools = (optional ||= helpers)).cacheToolSchema;
+  const inputSchema = selected(readInput);
+  server.registerTool("docs_read", { inputSchema }, run);`,
+);
+
+rule.invalid(
+  "rejects a retained identity helper even when the fallback caches",
+  `import { cacheToolSchema } from "./tool-schema";
+  let optional;
+  if (enabled) optional = schema => schema;
+  const selected = (optional ??= cacheToolSchema);
+  const inputSchema = selected(readInput);
+  server.registerTool("docs_read", { inputSchema }, run);`,
+);
