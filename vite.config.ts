@@ -115,6 +115,10 @@ export default defineConfig({
     },
     overrides: [
       {
+        files: ["src/**"],
+        rules: { "kofra/require-cached-tool-schema": "error" },
+      },
+      {
         // e2e drives a real wrangler dev process, so it waits on the real clock.
         files: ["e2e/**"],
         rules: {

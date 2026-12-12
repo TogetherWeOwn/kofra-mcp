@@ -118,6 +118,7 @@ When a mistake repeats, add its rule here and enforce it as high as it goes: arc
 | Guide links name a bundled page and heading; backticked field paths exist in the contract | `generate --check`                                                          |
 | Tracked files outside F7's skip list contain no F7 term                                   | `vp run f7`, in CI and `check:changed`                                      |
 | Workspace output schemas have the SDK response's field names                              | `tsc`, through `parse()` in `src/management.ts`                             |
+| MCP tools cache input and output schemas at module scope                                  | lint: `kofra/require-cached-tool-schema`                                    |
 | No `any`; suppressions give a reason                                                      | lint: `typescript/no-explicit-any`, `kofra/require-suppression-reason`      |
 | Unit tests use no wall clock, real-time wait, polling loop or test-in-a-loop              | lint: the `kofra/*` test rules (off in `e2e/`, which drives real processes) |
 | Origin checks, sanitising, `noindex`, cache headers, bearer forwarding                    | `test/http.test.ts`, `test/hardening.test.ts`, `test/management.test.ts`    |
