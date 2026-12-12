@@ -245,6 +245,8 @@ function errorText(error: unknown, operation: 'read' | 'write', retryAfter?: num
 		if (error.status === 403)
 			return 'Kofra refused this action. Check the token scope and workspace permissions.';
 		if (operation === 'read') {
+			if (error.retryable === false && (error.status === 429 || error.status === 503))
+				return 'Kofra could not complete this read. Do not repeat the same request.';
 			if (error.status === 429)
 				return 'Kofra is limiting requests. Wait before retrying this read once.';
 			if (error.status === 503 && error.retryable === true && retryAfter !== undefined)

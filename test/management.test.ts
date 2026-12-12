@@ -178,15 +178,19 @@ describe('management tool execution', () => {
 	);
 
 	it.each([
-		[429, '89'],
-		[503, '97']
+		[429, '89', true],
+		[503, '97', true],
+		[429, '89', false],
+		[503, '97', false],
+		[429, undefined, false],
+		[503, undefined, false]
 	] as const)(
-		'reports Retry-After for an unfamiliar retryable %i problem',
-		async (status, delay) => {
+		'respects retryability for an unfamiliar %i problem with Retry-After %s and retryable=%s',
+		async (status, delay, retryable) => {
 			const requests = upstream(() =>
 				Response.json(
-					{ status, code: 'temporary_queue_limit', retryable: true, detail: TOKEN },
-					{ status, headers: { 'Retry-After': delay } }
+					{ status, code: 'temporary_queue_limit', retryable, detail: TOKEN },
+					{ status, headers: delay ? { 'Retry-After': delay } : {} }
 				)
 			);
 			const client = await connect('modern', AUTH);
@@ -194,7 +198,12 @@ describe('management tool execution', () => {
 				const result = await client.callTool({ name: 'usage_current', arguments: {} });
 				expect(result.isError).toBe(true);
 				expect(result.content).toEqual([
-					{ type: 'text', text: expect.stringContaining(`Retry-After is ${delay} seconds.`) }
+					{
+						type: 'text',
+						text: retryable
+							? expect.stringContaining(`Retry-After is ${delay} seconds.`)
+							: expect.not.stringMatching(/retry|try again/i)
+					}
 				]);
 				expect(JSON.stringify(result)).not.toContain(TOKEN);
 				expect(requests).toHaveLength(1);
