@@ -102,18 +102,23 @@ export default defineRule({
       );
     }
 
-    // Only the first use of a named literal is safe from previous mutation.
+    // Each name must be used only for the next alias until the final read.
     // An absent key (null) triggers a destructuring default. An unknown key may not.
     function literalMember(receiver: ESTree.Node, name: string) {
-      const source = Option.getOrUndefined(unwrapExpression(receiver));
-      let object = source;
-      if (source?.type === "Identifier") {
+      let object = Option.getOrUndefined(unwrapExpression(receiver));
+      while (object?.type === "Identifier") {
+        const source = object;
         const binding = bindingOf(source);
         const declaration = binding?.defs[0]?.node;
         if (
           declaration?.type !== "VariableDeclarator" ||
           declaration.id.type !== "Identifier" ||
-          binding?.references.some((ref) => !ref.init && ref.identifier.start < source.start)
+          !declaration.init ||
+          declaration.init.end > source.start ||
+          binding?.references.some(
+            (ref) =>
+              !ref.init && ref.identifier !== source && ref.identifier.start < receiver.start,
+          )
         )
           return;
         object = Option.getOrUndefined(unwrapExpression(declaration.init));
@@ -147,9 +152,14 @@ export default defineRule({
     }
 
     function stringValue(node: ESTree.Node, source: ESTree.Node, field?: string): StringValue {
+      if (isUndefined(source)) return "stringOrUndefined";
       if (
         source.type === "ConditionalExpression" ||
-        (source.type === "LogicalExpression" && source.operator === "??")
+        (source.type === "LogicalExpression" && source.operator === "??") ||
+        (!field &&
+          source.type === "AssignmentExpression" &&
+          source.operator === "??=" &&
+          source.left.type === "Identifier")
       ) {
         const conditional = source.type === "ConditionalExpression";
         const left = stringReceiver(conditional ? source.consequent : source.left, field);
@@ -176,7 +186,6 @@ export default defineRule({
         }
         return "unknown";
       }
-      if (isUndefined(source)) return "stringOrUndefined";
       if (source.type === "Literal" && typeof source.value === "string") return "string";
       if (source.type !== "MemberExpression" && source.type !== "Property")
         return parameterType(source)?.type === "TSStringKeyword" ? "string" : "unknown";

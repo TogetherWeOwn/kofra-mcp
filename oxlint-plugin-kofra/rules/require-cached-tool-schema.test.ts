@@ -1554,19 +1554,34 @@ for (const [name, setup, test] of [
   );
 }
 
-for (const [name, setup] of [
+for (const [name, setup, field = "inputSchema"] of [
   ["scalar", 'const endpoint = workspace?.origin ?? "http://";'],
   ["empty object", 'const { origin: endpoint = "http://" } = workspace ?? {};'],
   [
     "named object",
     'const route = { endpoint: workspace?.origin }; const { endpoint = "http://" } = route;',
   ],
-]) {
+  ["nullish assignment", 'let endpoint = workspace?.origin; endpoint ??= "http://";'],
+  [
+    "constant fallback",
+    'const fallback = "http://" as const; let endpoint = workspace?.origin; endpoint ??= fallback;',
+  ],
+  [
+    "optional record",
+    'const saved = workspace ? { origin: workspace.origin } : undefined; const endpoint = saved?.origin ?? "http://";',
+  ],
+  [
+    "record alias",
+    'const readOutput = z.object({}); const route = { origin: workspace?.origin }; const saved = route; const { origin: endpoint = "http://" } = saved;',
+    "outputSchema",
+  ],
+] as const) {
+  const fallback = field === "inputSchema" ? "readInput" : "readOutput";
   const predicate = 'endpoint.startsWith("http://")';
   rule.valid(
     `skips the nullish fallback after the ${name} string default`,
     registration(
-      `${raw} ${setup} const selected = (${predicate} && shared) ?? raw;`,
+      `${setup} const selected = (${predicate} && shared) ?? { ...shared, ${field}: ${fallback} };`,
       "...selected",
       optionalWorkspace,
     ),
@@ -1574,10 +1589,11 @@ for (const [name, setup] of [
   rule.invalid(
     `checks the false result captured after the ${name} string default`,
     registration(
-      `${setup} const { inputSchema: enabled } = { inputSchema: ${predicate} };`,
-      "inputSchema: (enabled ? shared.inputSchema : undefined) ?? readInput",
+      `${setup} const { ${field}: enabled } = { ${field}: ${predicate} };`,
+      `${field}: (enabled ? shared.${field} : undefined) ?? ${fallback}`,
       optionalWorkspace,
     ),
+    (output) => assert.include(output, `Define ${field}`),
   );
 }
 
