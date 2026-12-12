@@ -80,7 +80,7 @@ export function privateApi(loader: WorkerLoader, version: string, origin: string
 		signal?.addEventListener('abort', abort, { once: true });
 		try {
 			const request = new Request(input, { ...init, signal: null });
-			return await boundedApiResponse(await call.send(request));
+			return await boundedApiResponse(await call.send(request), request.method);
 		} finally {
 			signal?.removeEventListener('abort', abort);
 		}
