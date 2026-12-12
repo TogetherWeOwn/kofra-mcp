@@ -108,25 +108,26 @@ const key = z.object({
 	created_at: timestamp,
 	last_used_at: timestamp.nullable()
 });
+const usageCount = z.int64().nonnegative();
 const currentUsage = z.object({
 	as_of: timestamp,
-	stored_bytes: count,
-	object_count: count,
-	storage_limit_bytes: count.nullable(),
+	stored_bytes: usageCount,
+	object_count: usageCount,
+	storage_limit_bytes: usageCount.nullable(),
 	over_limit: z.object({ since: timestamp, deadline_at: timestamp.nullable() }).nullable(),
 	upload_24h: z.object({
-		limit_bytes: count.nullable(),
-		used_bytes: count,
-		remaining_bytes: count.nullable(),
+		limit_bytes: usageCount.nullable(),
+		used_bytes: usageCount,
+		remaining_bytes: usageCount.nullable(),
 		resets_at: timestamp
 	}),
 	downloads: z.object({
 		period_start: timestamp,
-		allowance_bytes: count.nullable(),
-		used_bytes: count,
-		over_bytes: count
+		allowance_bytes: usageCount.nullable(),
+		used_bytes: usageCount,
+		over_bytes: usageCount
 	}),
-	open_uploads: z.object({ count, limit: count })
+	open_uploads: z.object({ count: usageCount, limit: usageCount })
 });
 const usageDay = z.object({
 	day: date,
@@ -280,21 +281,30 @@ function parse<Output extends z.ZodType, Response>(
 	return z.parse<Output>(output, response);
 }
 
-// The SDK parses JSON numbers as doubles. Recover the original integer token
-// before serialising a storage limit outside JavaScript's safe integer range.
-function exactStorageLimit(body: string) {
-	const { storage_limit_bytes: digits } = JSON.parse(
-		body,
-		(field, value: unknown, context?: { source?: string }) =>
-			field === 'storage_limit_bytes' && typeof value === 'number' ? context?.source : value
-	);
-	if (
-		typeof digits !== 'string' ||
-		!/^\d{1,19}$/.test(digits) ||
-		BigInt(digits) > 9_223_372_036_854_775_807n
-	)
-		throw new Error('Invalid storage limit');
-	return (JSON as JSON & { rawJSON(value: string): unknown }).rawJSON(digits);
+// JSON.parse has already checked the token's syntax. Shift the decimal point
+// on the source digits so neither rounding nor underflow can hide a fraction.
+function usageInteger(source: string): bigint | undefined {
+	const [mantissa = '', exponent = '0'] = source.split(/[eE]/);
+	const [whole = '', fraction = ''] = mantissa.split('.');
+	const digits = whole + fraction;
+	const first = digits.search(/[1-9]/);
+	if (first === -1) return 0n;
+	if (digits.startsWith('-')) return undefined;
+
+	const end = whole.length + Number(exponent);
+	const width = end - first;
+	if (width < 1 || width > 19 || /[1-9]/.test(digits.slice(end))) return undefined;
+	return BigInt(digits.slice(first, end).padEnd(width, '0'));
+}
+
+function reviveUsageNumber(_field: string, value: unknown, context?: { source?: string }) {
+	if (typeof value !== 'number') return value;
+	return context?.source && usageInteger(context.source);
+}
+
+function serializeInteger(_field: string, value: unknown) {
+	if (typeof value !== 'bigint') return value;
+	return (JSON as JSON & { rawJSON(value: string): unknown }).rawJSON(value.toString());
 }
 
 function callOptions(signal: AbortSignal, idempotencyKey?: string) {
@@ -330,7 +340,7 @@ export function registerManagementTools(
 	): Promise<CallToolResult> {
 		const options = callOptions(signal, idempotencyKey);
 		try {
-			const text = JSON.stringify(await call(options));
+			const text = JSON.stringify(await call(options), serializeInteger);
 			if (text.includes(token)) return safeError(undefined, operation);
 			return { content: [{ type: 'text', text }] };
 		} catch (error) {
@@ -504,14 +514,11 @@ export function registerManagementTools(
 					})
 				);
 				const snapshot = await usage.get({}, options);
-				const limit = snapshot.storage_limit_bytes;
-				if (!original || typeof limit !== 'number' || Number.isSafeInteger(limit))
-					return parse(currentUsage, snapshot);
-				const validated = parse<typeof currentUsage, typeof snapshot>(currentUsage, {
-					...snapshot,
-					storage_limit_bytes: null
-				});
-				return { ...validated, storage_limit_bytes: exactStorageLimit(await original.text()) };
+				if (!original) throw new Error('Missing usage response');
+				return parse<typeof currentUsage, typeof snapshot>(
+					currentUsage,
+					JSON.parse(await original.text(), reviveUsageNumber)
+				);
 			})
 	);
 
