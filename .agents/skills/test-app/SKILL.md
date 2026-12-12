@@ -3,4 +3,9 @@ name: test-app
 description: Run Kofra MCP locally and call it with an MCP client.
 ---
 
-Run `vp run dev` (wrangler dev, local Workers runtime) and call what you changed: `curl -s http://localhost:<port>/llms.txt` for the static routes, or an MCP client against `http://localhost:<port>/docs` and `/mcp`. For the stdio server, run `vp run build:stdio` and launch `node dist/kofra-mcp.mjs`. `vp run test:e2e` drives both with the MCP SDK client. No Cloudflare account is needed; workspace tools need a scoped Kofra API token in `KOFRA_API_TOKEN`.
+Run `vp run dev` and use the port it prints. No Cloudflare account is needed.
+Check static routes with `curl -s http://localhost:<port>/llms.txt`. For MCP, connect a client to
+`http://localhost:<port>/docs` or `/mcp`. For workspace calls, send the scoped bearer on each `/mcp` request.
+
+For stdio, run `vp run build:stdio` and launch `node dist/kofra-mcp.mjs` from the client.
+Set `KOFRA_API_TOKEN` in the server's environment for workspace calls.

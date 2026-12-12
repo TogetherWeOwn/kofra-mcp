@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { content } from '../src/content';
 import { handler, ROBOTS_HEADER_VALUE } from '../src/app';
+import { writeRequestLog } from '../src/observability';
 import { BASE, call, connect } from './helpers';
 
 const INIT = JSON.stringify({
@@ -141,6 +142,23 @@ describe('HTTP routes', () => {
 		});
 		for (const key of INGRESS_ATTRIBUTES) expect(fields, key).toHaveProperty([key], '');
 		expect(JSON.stringify(fields)).not.toContain('private-marker');
+	});
+
+	it('logs only validated request metadata at the RPC boundary', () => {
+		using log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		const event = {
+			requestId: '01234567-89ab-cdef-0123-456789abcdef',
+			method: 'POST',
+			route: '/mcp',
+			status: 200
+		};
+		const extra = { ...event, authorization: 'Bearer private-marker' };
+		writeRequestLog(extra);
+		writeRequestLog({ ...event, requestId: 'private-marker' });
+		writeRequestLog({ ...event, method: 'private-marker' });
+		writeRequestLog({ ...event, route: '/mcp?cursor=private-marker' });
+		writeRequestLog({ ...event, status: 123456 });
+		expect(log).toHaveBeenCalledExactlyOnceWith({ event: 'mcp_request', ...event });
 	});
 
 	it('refuses authenticated workspace calls when the private transport is missing', async () => {

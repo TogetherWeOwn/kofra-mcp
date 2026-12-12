@@ -98,6 +98,11 @@ describe.each(['legacy', 'modern'] as const)('management discovery (%s)', (era) 
 				expect(quickstart).toContain('Call `usage_get` with the UTC dates');
 				expect(quickstart).toContain('Kofra keeps daily usage rows for 400 days');
 				const { tools } = await clients[1].listTools();
+				for (const { name } of tools) {
+					expect(guideText, `Document ${name} in content/docs/ai-agents.md`).toContain(
+						`\`${name}\``
+					);
+				}
 				expect((await clients[4].listTools()).tools).toEqual(tools);
 				expect(tools.map((tool) => tool.name)).toEqual([
 					'docs_search',
