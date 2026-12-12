@@ -240,3 +240,137 @@ rule.invalid(
     server.registerTool("docs_read", { inputSchema: active ?? cacheToolSchema(readInput) }, run);
   }`,
 );
+
+rule.invalid(
+  "checks the earlier schema when a reassigned spread no longer overrides it",
+  `const shared = { inputSchema: cacheToolSchema(readInput) };
+  const raw = z.object({});
+  function register(server, workspace) {
+    let overrides = workspace ? shared : {};
+    if (workspace) overrides = {};
+    server.registerTool("docs_read", {
+      ...shared, ...(workspace && { inputSchema: raw }), ...overrides,
+    }, run);
+  }`,
+);
+
+rule.invalid(
+  "checks a replacement schema under the registration guard",
+  `const shared = { inputSchema: cacheToolSchema(readInput) };
+  function register(server, workspace) {
+    let active = workspace ? shared.inputSchema : undefined;
+    if (workspace) active = cacheToolSchema(readInput);
+    server.registerTool("docs_read", { ...shared, ...(workspace && { inputSchema: active }) }, run);
+  }`,
+);
+
+rule.valid(
+  "uses the shared schema assigned on the selected path",
+  `const shared = { inputSchema: cacheToolSchema(readInput) };
+  function register(server, workspace) {
+    let active = workspace ? z.object({}) : undefined;
+    if (workspace) { active = shared.inputSchema; }
+    server.registerTool("docs_read", { inputSchema: active ?? shared.inputSchema }, run);
+  }`,
+);
+
+rule.invalid(
+  "rejects an alias of a local identity function named cacheToolSchema",
+  `function cacheToolSchema(schema) { return schema; }
+  const prepare = cacheToolSchema;
+  const inputSchema = prepare(readInput);
+  server.registerTool("docs_read", { inputSchema }, run);`,
+);
+
+rule.invalid(
+  "rejects a helper captured after reassignment to an identity function",
+  `import { cacheToolSchema as shared } from "./tool-schema";
+  let cacheToolSchema = shared;
+  cacheToolSchema = schema => schema;
+  const prepare = cacheToolSchema;
+  const inputSchema = prepare(readInput);
+  server.registerTool("docs_read", { inputSchema }, run);`,
+);
+
+rule.valid(
+  "keeps the original helper when an alias was captured before reassignment",
+  `import { cacheToolSchema as shared } from "./tool-schema";
+  let cacheToolSchema = shared;
+  const prepare = cacheToolSchema;
+  cacheToolSchema = schema => schema;
+  const inputSchema = prepare(readInput);
+  server.registerTool("docs_read", { inputSchema }, run);`,
+);
+
+rule.valid(
+  "recognizes a typed cache helper through an aliased namespace",
+  `import * as helpers from "./tool-schema";
+  const tools = helpers;
+  const prepare = (tools satisfies typeof helpers).cacheToolSchema<Input, Output>;
+  const inputSchema = prepare(readInput);
+  server.registerTool("docs_read", { inputSchema }, run);`,
+);
+
+rule.valid(
+  "skips unreachable fallbacks on properties of shared schemas",
+  `const shared = {
+    inputSchema: cacheToolSchema(readInput),
+    outputSchema: cacheToolSchema(readOutput),
+  };
+  function register(server, workspace) {
+    const active = workspace ? shared.inputSchema : undefined;
+    server.registerTool("docs_read", {
+      ...shared,
+      ...(workspace && { inputSchema: active ?? cacheToolSchema(readInput) }),
+      outputSchema: shared.outputSchema || cacheToolSchema(readOutput),
+    }, run);
+  }`,
+);
+
+rule.invalid(
+  "keeps a reachable fallback when a shared schema property is absent",
+  `const shared = { inputSchema: cacheToolSchema(readInput) };
+  function register(server, workspace) {
+    const active = workspace ? shared.inputSchema : undefined;
+    server.registerTool("docs_read", { inputSchema: active ?? cacheToolSchema(readInput) }, run);
+  }`,
+);
+
+rule.valid(
+  "matches a repeated definedness check on a stable parameter",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    const active = workspace !== undefined ? shared : undefined;
+    server.registerTool("docs_read", {
+      inputSchema: shared,
+      ...(workspace !== undefined && { inputSchema: active ?? cacheToolSchema(readInput) }),
+    }, run);
+  }`,
+);
+
+rule.invalid(
+  "does not assume successive predicate calls agree",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, checks) {
+    const enabled = () => checks.shift();
+    const active = enabled() ? shared : undefined;
+    server.registerTool("docs_read", {
+      inputSchema: shared,
+      ...(enabled() && { inputSchema: active ?? cacheToolSchema(readInput) }),
+    }, run);
+  }`,
+);
+
+rule.invalid(
+  "rechecks a captured value after a write between predicate calls",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let source;
+    const enabled = () => source !== undefined;
+    const active = enabled() ? shared : undefined;
+    source = workspace;
+    server.registerTool("docs_read", {
+      inputSchema: shared, ...(enabled() && { inputSchema: active ?? cacheToolSchema(readInput) }),
+    }, run);
+  }`,
+);

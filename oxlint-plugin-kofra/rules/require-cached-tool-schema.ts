@@ -15,58 +15,152 @@ export default defineRule({
     };
     const declarationOf = (node: ESTree.Node) => bindingOf(node)?.defs[0]?.node;
 
-    const stableDefinition = (node: ESTree.Node) => {
-      const binding = bindingOf(node);
-      if (binding?.references.some((ref) => ref.isWrite() && !ref.init)) return;
-      return binding?.defs[0];
-    };
+    type Guards = ReadonlyMap<string, boolean>;
+    type Source = { value: ESTree.Node; test?: ESTree.Node };
 
-    function isStableVariable(node: ESTree.Node) {
-      const value = Option.getOrUndefined(unwrapExpression(node));
-      if (value?.type !== "Identifier") return false;
-      const declaration = stableDefinition(value)?.node;
-      return declaration?.type === "VariableDeclarator" && declaration.id.type === "Identifier";
+    // Work back from the read. An unconditional assignment supersedes all earlier values.
+    function sources(node: ESTree.Node): Source[] {
+      const binding = bindingOf(node);
+      const declaration = binding?.defs[0]?.node;
+      if (
+        !binding ||
+        declaration?.type !== "VariableDeclarator" ||
+        declaration.id.type !== "Identifier"
+      )
+        return [];
+      const values: Source[] = [];
+      for (const ref of binding.references.toReversed()) {
+        if (!ref.isWrite() || ref.init || ref.identifier.start >= node.start) continue;
+        const assignment = ref.identifier.parent;
+        if (assignment?.type !== "AssignmentExpression" || assignment.operator !== "=") continue;
+        const statement = assignment.parent;
+        const block = declaration.parent.parent;
+        if (statement.type === "ExpressionStatement" && statement.parent === block) {
+          values.push({ value: assignment.right });
+          return values;
+        }
+        const body = statement.parent?.type === "BlockStatement" ? statement.parent : statement;
+        const branch = body.parent;
+        const test =
+          branch?.type === "IfStatement" && branch.consequent === body && branch.parent === block
+            ? branch.test
+            : assignment;
+        values.push({ value: assignment.right, test });
+      }
+      if (declaration.init) values.push({ value: declaration.init });
+      return values;
     }
 
-    type Guards = ReadonlyMap<ESTree.Node, boolean>;
+    function resolve(node: ESTree.Node, aliasesOnly = false): ESTree.Node {
+      const seen = new Set<ESTree.Node>();
+      let value = node;
+      while (!seen.has(value)) {
+        seen.add(value);
+        value = Option.getOrUndefined(unwrapExpression(value)) ?? value;
+        if (value.type === "TSInstantiationExpression") {
+          value = value.expression;
+          continue;
+        }
+        if (value.type !== "Identifier") break;
+        const latest = sources(value)[0];
+        if (!latest || latest.test) break;
+        if (aliasesOnly && latest.value.type !== "Identifier") break;
+        value = latest.value;
+      }
+      return value;
+    }
+
+    function isCache(callee: ESTree.Node) {
+      const target = resolve(callee);
+      if (target.type === "Identifier") {
+        const declaration = declarationOf(target);
+        if (!declaration) return target.name === "cacheToolSchema";
+        return (
+          declaration.type === "ImportSpecifier" &&
+          Option.getOrUndefined(getPropertyName(declaration.imported)) === "cacheToolSchema"
+        );
+      }
+      if (
+        target.type !== "MemberExpression" ||
+        Option.getOrUndefined(getPropertyName(target.property)) !== "cacheToolSchema"
+      )
+        return false;
+      const receiver = resolve(target.object);
+      return (
+        receiver.type === "Identifier" &&
+        declarationOf(receiver)?.type === "ImportNamespaceSpecifier"
+      );
+    }
+
+    function memberValue(member: ESTree.MemberExpression) {
+      const object = resolve(member.object);
+      if (
+        object.type !== "ObjectExpression" ||
+        (member.computed && member.property.type !== "Literal")
+      )
+        return;
+      const key = Option.getOrUndefined(getPropertyName(member.property));
+      if (!key) return;
+      for (const property of object.properties.toReversed()) {
+        if (
+          property.type === "SpreadElement" ||
+          (property.computed && property.key.type !== "Literal")
+        )
+          return;
+        if (Option.getOrUndefined(getPropertyName(property.key)) === key) return property.value;
+      }
+    }
+
+    function definednessTest(subject: ESTree.Node) {
+      let test = subject;
+      if (subject.type === "CallExpression" && !subject.arguments.length) {
+        const predicate = resolve(subject.callee);
+        if (
+          predicate.type === "ArrowFunctionExpression" &&
+          !predicate.async &&
+          !predicate.params.length
+        )
+          test = predicate.body;
+      }
+      if (
+        test.type === "BinaryExpression" &&
+        (test.operator === "!==" || test.operator === "===") &&
+        test.right.type === "Identifier" &&
+        test.right.name === "undefined" &&
+        !declarationOf(test.right)
+      )
+        return test;
+    }
 
     function assume(guards: Guards, node: ESTree.Node, truthy: boolean): Guards | undefined {
-      const negated = node.type === "UnaryExpression" && node.operator === "!";
-      const test = negated ? node.argument : node;
+      const expression = resolve(node);
+      const negated = expression.type === "UnaryExpression" && expression.operator === "!";
+      const subject = negated ? expression.argument : expression;
+      const comparison = definednessTest(subject);
+      const test = comparison?.left ?? resolve(negated ? subject : node, true);
       if (test.type !== "Identifier") return guards;
-      const definition = stableDefinition(test);
-      if (definition?.type !== "Parameter" && definition?.type !== "Variable") return guards;
-      const value = truthy !== negated;
-      const known = guards.get(definition.name);
+      let value = truthy !== negated;
+      if (comparison?.operator === "===") value = !value;
+      const binding = bindingOf(test);
+      const definition = binding?.defs[0];
+      if (!binding || (definition?.type !== "Parameter" && definition?.type !== "Variable"))
+        return guards;
+      const writes = binding.references.filter((ref) => ref.isWrite() && !ref.init);
+      if (writes.some((ref) => ref.from.variableScope !== binding.scope.variableScope))
+        return guards;
+      // A predicate reads its captured binding at the call site.
+      const position = comparison ? subject.start : test.start;
+      const version =
+        writes.findLast((ref) => ref.identifier.start < position)?.identifier ?? definition.name;
+      const key = (comparison ? "defined" : "truthy") + version.start;
+      const known = guards.get(key);
       if (known !== undefined) return known === value ? guards : undefined;
-      return new Map(guards).set(definition.name, value);
+      return new Map(guards).set(key, value);
     }
 
-    const initializer = (node: ESTree.Node) => {
-      const value = Option.getOrUndefined(unwrapExpression(node));
-      if (value?.type !== "Identifier") return value;
-      const declaration = declarationOf(value);
-      if (declaration?.type === "VariableDeclarator")
-        return Option.getOrUndefined(unwrapExpression(declaration.init));
-    };
-
-    function isCache(callee: ESTree.Node, seen = new Set<ESTree.Node>()): boolean {
-      if (isStableVariable(callee)) {
-        const target = initializer(callee);
-        if (!target || seen.has(target)) return false;
-        return isCache(target, seen.add(target));
-      }
-      if (callee.type === "Identifier") {
-        const declaration = declarationOf(callee);
-        const name = declaration?.type === "ImportSpecifier" ? declaration.imported : callee;
-        return Option.getOrUndefined(getPropertyName(name)) === "cacheToolSchema";
-      }
-      return (
-        callee.type === "MemberExpression" &&
-        callee.object.type === "Identifier" &&
-        declarationOf(callee.object)?.type === "ImportNamespaceSpecifier" &&
-        Option.getOrUndefined(getPropertyName(callee.property)) === "cacheToolSchema"
-      );
+    function join(a: Guards | undefined, b: Guards | undefined) {
+      if (!a || !b) return a ?? b;
+      return new Map([...a].filter(([key, value]) => b.get(key) === value));
     }
 
     const reported = new Set<ESTree.Node>();
@@ -79,13 +173,23 @@ export default defineRule({
       part: "options" | "schema",
       guards: Guards = new Map(),
     ): Guards | undefined {
-      const value = initializer(node);
-      if (!value || visiting.has(value)) return guards;
+      const value = resolve(node);
+      if (visiting.has(value)) return guards;
       visiting.add(value);
       let remaining: Guards | undefined = guards;
       if (value.type === "Identifier") {
-        if (isStableVariable(node) && isStableVariable(value))
-          remaining = check(value, key, part, guards);
+        let pending: Guards | undefined = guards;
+        let missing: Guards | undefined;
+        for (const source of sources(value)) {
+          const selected = source.test ? assume(pending, source.test, true) : pending;
+          if (selected) missing = join(missing, check(source.value, key, part, selected));
+          pending = source.test ? assume(pending, source.test, false) : undefined;
+          if (!pending) break;
+        }
+        remaining = join(missing, pending);
+      } else if (value.type === "MemberExpression") {
+        const property = memberValue(value);
+        if (property) remaining = check(property, key, part, guards);
       } else if (
         value.type === "ConditionalExpression" ||
         (value.type === "LogicalExpression" && value.operator === "&&")
@@ -96,7 +200,7 @@ export default defineRule({
         const no = assume(guards, test, false);
         const onTrue = yes && check(conditional ? value.consequent : value.right, key, part, yes);
         const onFalse = conditional && no ? check(value.alternate, key, part, no) : no;
-        remaining = onTrue && onFalse ? guards : (onTrue ?? onFalse);
+        remaining = join(onTrue, onFalse);
       } else if (part === "options" && value.type === "ObjectExpression") {
         for (const property of value.properties.toReversed()) {
           if (property.type === "SpreadElement") {
