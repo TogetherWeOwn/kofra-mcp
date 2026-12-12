@@ -118,7 +118,7 @@ export default defineRule({
       );
     }
 
-    // Only the next alias and discarded reads of this data property are safe before capture.
+    // Before capture, runtime uses must be the next alias or discarded reads of this data property.
     // An absent key (null) triggers a destructuring default. An unknown key may not.
     function literalMember(receiver: ESTree.Node, name: string) {
       let object = Option.getOrUndefined(unwrapExpression(receiver));
@@ -136,6 +136,7 @@ export default defineRule({
               !ref.init &&
               ref.identifier !== source &&
               ref.identifier.start < receiver.start &&
+              ref.identifier.parent?.type !== "TSTypeQuery" &&
               !discardedRead(ref.identifier, name),
           )
         )

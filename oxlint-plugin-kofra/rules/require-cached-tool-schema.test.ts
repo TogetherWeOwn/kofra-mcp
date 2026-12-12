@@ -1629,6 +1629,14 @@ for (const [name, setup, field = "inputSchema"] of [
     'const route = { origin: workspace?.origin }; const saved = route; void saved!.origin; const { origin: endpoint = "http://" } = saved;',
   ],
   [
+    "type query in a cast",
+    'const route = { origin: workspace?.origin }; const saved = route; void (saved as typeof route).origin; const { origin: endpoint = "http://" } = saved;',
+  ],
+  [
+    "type query in an alias",
+    'const route = { origin: workspace?.origin }; const saved = route; type Route = typeof route; void (saved as Route).origin; const { origin: endpoint = "http://" } = saved;',
+  ],
+  [
     "record alias",
     'const readOutput = z.object({}); const route = { origin: workspace?.origin }; const saved = route; const { origin: endpoint = "http://" } = saved;',
     "outputSchema",
