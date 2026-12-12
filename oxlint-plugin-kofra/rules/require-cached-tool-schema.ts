@@ -46,10 +46,23 @@ function fromToolSchema(declaration: ESTree.ImportSpecifier | ESTree.ImportNames
   return parent.type === "ImportDeclaration" && parent.source.value === "./tool-schema";
 }
 
+function writeGuard(statement: ESTree.Node, block: ESTree.Node | null) {
+  if (
+    (statement.type === "ExpressionStatement" || statement.type === "VariableDeclaration") &&
+    statement.parent === block
+  )
+    return {};
+  const body = statement.parent?.type === "BlockStatement" ? statement.parent : statement;
+  const branch = body.parent;
+  if (branch?.type === "IfStatement" && branch.parent === block)
+    return { test: branch.test, alternate: branch.alternate === body };
+}
+
 function captureKey(value: ESTree.Node, defined: boolean) {
   if (
     value.type === "Property" ||
     value.type === "LogicalExpression" ||
+    (value.type === "AssignmentExpression" && value.operator === "??=") ||
     value.type === "ConditionalExpression"
   )
     return (defined ? "defined" : "truthy") + value.start + ":" + value.end;
@@ -85,23 +98,78 @@ export default defineRule({
       );
     }
 
-    function stringReceiver(node: ESTree.Node) {
-      if (node.type === "Literal") return typeof node.value === "string";
-      if (node.type !== "MemberExpression") return parameterType(node)?.type === "TSStringKeyword";
-      const type = parameterType(resolve(node.object));
-      const name = propertyName(node);
-      return (
-        !!name &&
-        type?.type === "TSTypeLiteral" &&
-        type.members.some(
-          (member) =>
-            member.type === "TSPropertySignature" &&
-            !member.optional &&
-            !member.computed &&
-            Option.getOrUndefined(getPropertyName(member.key)) === name &&
-            member.typeAnnotation?.typeAnnotation.type === "TSStringKeyword",
+    // Only the first use of a named literal is safe from previous mutation.
+    // An absent key (null) triggers a destructuring default. An unknown key may not.
+    function literalMember(receiver: ESTree.Node, name: string) {
+      const source = Option.getOrUndefined(unwrapExpression(receiver));
+      let object = source;
+      if (source?.type === "Identifier") {
+        const binding = bindingOf(source);
+        const declaration = binding?.defs[0]?.node;
+        if (
+          declaration?.type !== "VariableDeclarator" ||
+          declaration.id.type !== "Identifier" ||
+          binding?.references.some((ref) => !ref.init && ref.identifier.start < source.start)
         )
-      );
+          return;
+        object = Option.getOrUndefined(unwrapExpression(declaration.init));
+      }
+      if (object?.type !== "ObjectExpression") return;
+      for (const property of object.properties.toReversed()) {
+        if (property.type === "SpreadElement" || !propertyName(property)) return;
+        if (propertyName(property) === name)
+          return property.kind === "init" ? property.value : undefined;
+      }
+      return null;
+    }
+
+    const stringValues = new Map<string, boolean>();
+    function stringReceiver(node: ESTree.Node, field?: string): boolean {
+      const source = resolve(node);
+      // The same saved expression can occur on both sides of each successive choice.
+      const site = source.type === "ObjectExpression" ? node : source;
+      const key = site.start + ":" + site.end + ":" + (field ?? "");
+      const known = stringValues.get(key);
+      if (known !== undefined) return known;
+      stringValues.set(key, false);
+      const result = isString(node, source, field);
+      stringValues.set(key, result);
+      return result;
+    }
+
+    function isString(node: ESTree.Node, source: ESTree.Node, field?: string): boolean {
+      if (source.type === "ConditionalExpression")
+        return stringReceiver(source.consequent, field) && stringReceiver(source.alternate, field);
+      if (field) {
+        if (source.type === "LogicalExpression" && source.operator === "??")
+          return stringReceiver(source.left, field) && stringReceiver(source.right, field);
+        const member = literalMember(node, field);
+        if (member) return stringReceiver(member);
+        const type = parameterType(source);
+        return (
+          type?.type === "TSTypeLiteral" &&
+          type.members.some(
+            (entry) =>
+              entry.type === "TSPropertySignature" &&
+              !entry.optional &&
+              !entry.computed &&
+              Option.getOrUndefined(getPropertyName(entry.key)) === field &&
+              entry.typeAnnotation?.typeAnnotation.type === "TSStringKeyword",
+          )
+        );
+      }
+      if (source.type === "Literal") return typeof source.value === "string";
+      if (source.type !== "MemberExpression" && source.type !== "Property")
+        return parameterType(source)?.type === "TSStringKeyword";
+      if (
+        source.type === "MemberExpression" &&
+        source.optional &&
+        source.parent.type === "ChainExpression"
+      )
+        return false;
+      const receiver = receiverOf(source);
+      const name = propertyName(source);
+      return !!receiver && !!name && stringReceiver(receiver, name);
     }
 
     type Guards = ReadonlyMap<string, boolean>;
@@ -192,18 +260,9 @@ export default defineRule({
         const source = { value, property };
         const statement = writeStatement(assignment);
         if (!statement) continue;
-        if (
-          (statement.type === "ExpressionStatement" || statement.type === "VariableDeclaration") &&
-          statement.parent === block
-        ) {
-          values.push(source);
-          return values;
-        }
-        const body = statement.parent?.type === "BlockStatement" ? statement.parent : statement;
-        const branch = body.parent;
-        if (branch?.type === "IfStatement" && branch.parent === block)
-          values.push({ ...source, test: branch.test, alternate: branch.alternate === body });
-        else values.push({ ...source, test: assignment });
+        const guard = writeGuard(statement, block);
+        values.push(guard ? { ...source, ...guard } : { ...source, test: assignment });
+        if (guard && !guard.test) return values;
       }
       if (declaration.init) {
         const entry = bindingEntry(definition.name);
@@ -294,7 +353,7 @@ export default defineRule({
             object.type === "Identifier" &&
             object.name === "Object" &&
             !declarationOf(object)) ||
-          (name === "startsWith" && stringReceiver(object))
+          (name === "startsWith" && stringReceiver(receiver))
         )
           return new Set(["predicate"]);
         if (
@@ -304,19 +363,9 @@ export default defineRule({
           !declarationOf(object)
         )
           return new Set(["boolean"]);
-        if (
-          target.type === "Property" &&
-          object.type === "ObjectExpression" &&
-          Option.getOrUndefined(unwrapExpression(receiver)) === object
-        ) {
-          let member: ESTree.Node | undefined;
-          for (const property of object.properties.toReversed()) {
-            if (property.type === "SpreadElement" || !propertyName(property)) return unknown;
-            if (propertyName(property) === name) {
-              member = property.value;
-              break;
-            }
-          }
+        if (target.type === "Property" && object.type === "ObjectExpression") {
+          const member = literalMember(receiver, name);
+          if (member === undefined) return unknown;
           const kinds = member ? helperKind(member, guards) : undefinedHelper;
           // Destructuring replaces only the undefined paths, including guarded writes.
           if (target.value.type === "AssignmentPattern" && kinds.has("undefined"))
@@ -399,6 +448,19 @@ export default defineRule({
         return test;
     }
 
+    function booleanComparison(test: ESTree.Node, guards: Guards) {
+      if (test.type !== "BinaryExpression" || (test.operator !== "===" && test.operator !== "!=="))
+        return;
+      const literal = test.right.type === "Literal" ? test.right : test.left;
+      if (literal.type !== "Literal" || typeof literal.value !== "boolean") return;
+      const operand = resolve(literal === test.right ? test.left : test.right);
+      if (
+        (operand.type === "UnaryExpression" && operand.operator === "!") ||
+        booleanOperand(operand, guards)
+      )
+        return { operand, negated: (test.operator === "===") !== literal.value };
+    }
+
     function truthTest(guards: Guards, node: ESTree.Node) {
       const initial = resolve(node);
       let subject = initial;
@@ -406,6 +468,12 @@ export default defineRule({
       let inverted = false;
       while (!seen.has(subject)) {
         seen.add(subject);
+        const comparison = booleanComparison(subject, guards);
+        if (comparison) {
+          if (comparison.negated) inverted = !inverted;
+          subject = comparison.operand;
+          continue;
+        }
         if (subject.type === "UnaryExpression" && subject.operator === "!") {
           inverted = !inverted;
           subject = resolve(subject.argument);
@@ -418,16 +486,25 @@ export default defineRule({
       return { subject, inverted, coerced: subject !== initial };
     }
 
-    function objectPresence(node: ESTree.Node) {
-      if (isUndefined(node)) return false;
-      if (node.type === "ObjectExpression") return true;
-      if (
-        node.type === "AssignmentExpression" &&
-        node.operator === "??=" &&
-        objectParameter(resolve(node.left)) &&
-        resolve(node.right).type === "ObjectExpression"
-      )
-        return true;
+    // A write has the same implications at every subsequent read. Compute them
+    // without the caller's guards, then intersect them with the current path.
+    const implications = new Map<string, Guards | undefined>();
+    function parameterWrite(
+      assignment: ESTree.AssignmentExpression,
+      block: ESTree.Node,
+      truthy: boolean,
+    ) {
+      const statement = writeStatement(assignment);
+      const guard = statement && writeGuard(statement, block);
+      if (!guard) return new Map<string, boolean>();
+      const initial = new Map<string, boolean>();
+      const written = guard.test ? assume(initial, guard.test, !guard.alternate) : initial;
+      const skipped = guard.test && assume(initial, guard.test, guard.alternate);
+      return join(
+        written &&
+          assume(written, assignment.operator === "=" ? assignment.right : assignment, truthy),
+        skipped && assume(skipped, assignment.left, truthy),
+      );
     }
 
     function assume(guards: Guards, node: ESTree.Node, truthy: boolean): Guards | undefined {
@@ -437,8 +514,14 @@ export default defineRule({
       if (comparison?.operator === "===") value = !value;
       const operand = comparison?.left ?? subject;
       const capture = comparison === subject ? resolve(operand) : subject;
-      const present = objectPresence(capture);
-      if (present !== undefined) return present === value ? guards : undefined;
+      if (isUndefined(capture)) return value ? undefined : guards;
+      if (capture.type === "ObjectExpression") return value ? guards : undefined;
+      const receiver = value && !comparison && optionalReceiver(subject);
+      if (receiver) {
+        const present = assume(guards, receiver, true);
+        if (!present) return;
+        guards = present;
+      }
       // An optional object alias is defined exactly when its captured parameter was truthy.
       const test = comparison && objectParameter(capture) ? capture : operand;
       // A saved expression has one result. Distinct calls must not share a fact by spelling.
@@ -456,23 +539,30 @@ export default defineRule({
         const position = comparison && comparison !== subject ? subject.start : test.start;
         const latest = writes.findLast((ref) => ref.writeExpr && ref.writeExpr.end <= position);
         const version = latest?.identifier ?? definition.name;
-        // A saved flag keeps the old version. Only a completed, unconditional write
-        // in the parameter's own function establishes its new presence.
+        key = (comparison && !objectParameter(test) ? "defined" : "truthy") + version.start;
         const assignment = latest?.writeExpr?.parent;
+        const fn = definition.node;
         if (
-          definition.type === "Parameter" &&
           assignment?.type === "AssignmentExpression" &&
           assignment.left === version &&
-          assignment.parent.type === "ExpressionStatement" &&
-          assignment.parent.parent?.type === "BlockStatement" &&
-          assignment.parent.parent.parent === definition.node
+          objectParameter(test) &&
+          (fn.type === "FunctionDeclaration" ||
+            fn.type === "FunctionExpression" ||
+            fn.type === "ArrowFunctionExpression") &&
+          fn.body
         ) {
-          const current = objectPresence(
-            assignment.operator === "=" ? resolve(assignment.right) : assignment,
-          );
-          if (current !== undefined) return current === value ? guards : undefined;
+          const outcome = key + ":" + value;
+          if (!implications.has(outcome))
+            implications.set(outcome, parameterWrite(assignment, fn.body, value));
+          const required = implications.get(outcome);
+          if (!required) return;
+          const facts = new Map(guards);
+          for (const [name, expected] of required) {
+            if (facts.has(name) && facts.get(name) !== expected) return;
+            facts.set(name, expected);
+          }
+          guards = facts;
         }
-        key = (comparison && !objectParameter(test) ? "defined" : "truthy") + version.start;
       }
       const known = guards.get(key);
       if (known !== undefined) return known === value ? guards : undefined;
@@ -715,18 +805,13 @@ export default defineRule({
         (value.type === "BinaryExpression" ||
           (value.type === "UnaryExpression" && value.operator === "!") ||
           booleanOperand(value, guards) ||
-          (value.type === "CallExpression" &&
-            !value.optional &&
-            onlyHelper(value.callee, guards, "predicate")))
+          (value.type === "CallExpression" && onlyHelper(value.callee, guards, "predicate")))
       ) {
         const receiver = optionalReceiver(value);
-        let { yes, no } = branches(value, undefined);
-        if (receiver) {
-          if (yes) yes = assume(yes, receiver, true);
-          if (no) no = assume(no, receiver, true);
-        }
+        const { yes, no } = branches(value, undefined);
         if (yes) part("truthy", yes);
-        if (no) part("falsy", no);
+        const falsy = receiver && no ? assume(no, receiver, true) : no;
+        if (falsy) part("falsy", falsy);
         remaining = receiver ? assume(guards, receiver, false) : undefined;
       } else if (
         !key &&

@@ -1425,3 +1425,131 @@ rule.invalid(
     optionalWorkspace,
   ),
 );
+
+const savedOrigin = 'const origin = workspace ? workspace.origin : "http://";';
+const originTest = 'origin.startsWith("http://")';
+for (const [name, setup, test] of [
+  ["optional Object.is", "", "Object.is?.(workspace, undefined)"],
+  ["saved string", savedOrigin, originTest],
+  ["empty helper default", "const { convert = Boolean } = {};", "convert(workspace)"],
+  ["destructured string", 'const { origin } = workspace ?? { origin: "" };', originTest],
+  [
+    "named helper default",
+    "const options = { convert: workspace && Boolean }; const { convert = Boolean } = options;",
+    "convert(workspace)",
+  ],
+]) {
+  const options = (op: string) =>
+    registration(
+      `${raw} ${setup} const selected = (${test} && shared) ${op} raw;`,
+      "...selected",
+      optionalWorkspace,
+    );
+  rule.valid(`skips the nullish fallback for the ${name} predicate`, options("??"));
+  rule.invalid(`keeps the falsy fallback for the ${name} predicate`, options("||"));
+}
+
+for (const field of ["inputSchema", "outputSchema"]) {
+  const options = (fallback: string) =>
+    registration(
+      `const readOutput = z.object({}); ${savedOrigin} const { ${field}: enabled } = { ${field}: ${originTest} };`,
+      `${field}: (enabled ? shared.${field} : undefined) ?? ${fallback}`,
+      optionalWorkspace,
+    );
+  rule.invalid(
+    `checks a false string predicate saved under ${field}`,
+    options(field === "inputSchema" ? "readInput" : "readOutput"),
+    (output) => assert.include(output, `Define ${field}`),
+  );
+  rule.valid(
+    `accepts a shared fallback after a string predicate under ${field}`,
+    options(`shared.${field}`),
+  );
+}
+
+for (const [arms, valid] of [
+  ["shared : raw", true],
+  ["raw : shared", false],
+] as const) {
+  const code = registration(
+    `${raw} const selected = ${optionalOrigin} && (workspace ? ${arms});`,
+    "...selected",
+    optionalWorkspace,
+  );
+  if (valid) rule.valid("requires the receiver for a successful optional call", code);
+  else rule.invalid("checks the present branch of a successful optional call", code);
+}
+
+const replacement = '{ origin: "" }';
+const defaultReceiver = `workspace ??= ${replacement};`;
+for (const [name, setup, unreachable] of [
+  [
+    "strict Boolean comparison",
+    `${defaultReceiver} const present = Boolean(workspace);`,
+    "present !== true",
+  ],
+  ["cleared local", `local = undefined; local ??= ${replacement};`, "!local"],
+  ["replaced local", `local = ${replacement}; local ??= workspace;`, "!local"],
+  [
+    "local default from a backup",
+    `let backup = workspace; backup ??= ${replacement}; local ??= backup;`,
+    "!local",
+  ],
+  ["skipped clear", `${defaultReceiver} if (before) workspace = undefined;`, "!workspace"],
+  ["executed clear", `${defaultReceiver} if (!before) workspace = undefined;`, "workspace"],
+  ["skipped set", `workspace = undefined; if (before) workspace = ${replacement};`, "workspace"],
+  ["executed set", `workspace = undefined; if (!before) workspace = ${replacement};`, "!workspace"],
+]) {
+  const options = (arms: string) =>
+    registration(
+      `${raw} const before = workspace;
+       let local = workspace;
+       const flag = local?.origin.startsWith("http://");
+       ${setup}
+       const selected = (flag && shared) ?? (${unreachable} ? ${arms});`,
+      "...selected",
+      optionalWorkspace,
+    );
+  rule.valid(`accepts shared schemas with the ${name} guard`, options("raw : shared"));
+  rule.invalid(`checks the reachable duplicate with the ${name} guard`, options("shared : raw"));
+}
+
+for (const [test, valid] of [
+  ["workspace === undefined", true],
+  ["workspace !== undefined", false],
+] as const) {
+  const code = registration(
+    `const saved = workspace;
+     let active = saved ? shared.inputSchema : readInput;
+     ${defaultReceiver} workspace = saved;
+     if (${test}) active = shared.inputSchema;`,
+    "inputSchema: active",
+    optionalWorkspace,
+  );
+  if (valid) rule.valid("recognizes the original guard after restoring a parameter", code);
+  else rule.invalid("checks the inverse guard after restoring a parameter", code);
+}
+
+for (const [name, setup, test] of [
+  [
+    "mutated helper",
+    "const options = { convert: Boolean }; options.convert = () => undefined; const { convert = Boolean } = options;",
+    "convert(workspace)",
+  ],
+  ["saved optional string", "const origin = workspace?.origin;", 'origin?.startsWith("http://")'],
+  ["shadowed Object", "const Object = { is: () => undefined };", "Object.is?.()"],
+  [
+    "mixed receiver",
+    "const origin = workspace ? workspace.origin : { startsWith: () => undefined };",
+    originTest,
+  ],
+]) {
+  rule.invalid(
+    `keeps the nullish fallback for a ${name}`,
+    registration(
+      `${raw} ${setup} const selected = (${test} && shared) ?? raw;`,
+      "...selected",
+      optionalWorkspace,
+    ),
+  );
+}
