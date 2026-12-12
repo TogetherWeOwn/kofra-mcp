@@ -1567,8 +1567,37 @@ for (const [name, setup, field = "inputSchema"] of [
     'const fallback = "http://" as const; let endpoint = workspace?.origin; endpoint ??= fallback;',
   ],
   [
+    "uninitialized local",
+    'let endpoint: string | undefined; endpoint ??= workspace?.origin; endpoint ??= "http://";',
+  ],
+  [
+    "guarded write",
+    'const readOutput = z.object({}); let endpoint: string | undefined = undefined; if (workspace) endpoint = workspace.origin; endpoint ??= "http://";',
+    "outputSchema",
+  ],
+  [
     "optional record",
     'const saved = workspace ? { origin: workspace.origin } : undefined; const endpoint = saved?.origin ?? "http://";',
+  ],
+  [
+    "null record",
+    'const saved = workspace ? { origin: workspace.origin } : null; const endpoint = saved?.origin ?? "http://";',
+  ],
+  [
+    "guarded record",
+    'const saved = workspace && { origin: workspace.origin }; const endpoint = saved?.origin ?? "http://";',
+  ],
+  [
+    "null property",
+    'const saved = workspace ? { origin: workspace.origin } : { origin: null }; const endpoint = saved.origin ?? "http://";',
+  ],
+  [
+    "earlier source read",
+    'const route = { origin: workspace?.origin }; const saved = route; void route.origin; const { origin: endpoint = "http://" } = saved;',
+  ],
+  [
+    "earlier alias read",
+    'const route = { origin: workspace?.origin }; const saved = route; void saved.origin; const { origin: endpoint = "http://" } = saved;',
   ],
   [
     "record alias",

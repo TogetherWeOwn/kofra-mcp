@@ -36,6 +36,21 @@ function isLogicalOperator(operator: string): operator is LogicalOperator {
   );
 }
 
+function discardedRead(node: ESTree.Node, name: string) {
+  const member = node.parent;
+  if (
+    member?.type !== "MemberExpression" ||
+    member.object !== node ||
+    propertyName(member) !== name
+  )
+    return false;
+  const use = assignmentTarget(member).parent;
+  return (
+    use?.type === "ExpressionStatement" ||
+    (use?.type === "UnaryExpression" && use.operator === "void")
+  );
+}
+
 function bindingEntry(node: ESTree.Node) {
   const parent = assignmentTarget(node).parent;
   return parent?.type === "AssignmentPattern" ? parent.parent : parent;
@@ -102,7 +117,7 @@ export default defineRule({
       );
     }
 
-    // Each name must be used only for the next alias until the final read.
+    // Only the next alias and discarded reads of this data property are safe before capture.
     // An absent key (null) triggers a destructuring default. An unknown key may not.
     function literalMember(receiver: ESTree.Node, name: string) {
       let object = Option.getOrUndefined(unwrapExpression(receiver));
@@ -117,7 +132,10 @@ export default defineRule({
           declaration.init.end > source.start ||
           binding?.references.some(
             (ref) =>
-              !ref.init && ref.identifier !== source && ref.identifier.start < receiver.start,
+              !ref.init &&
+              ref.identifier !== source &&
+              ref.identifier.start < receiver.start &&
+              !discardedRead(ref.identifier, name),
           )
         )
           return;
@@ -132,7 +150,7 @@ export default defineRule({
       return null;
     }
 
-    type StringValue = "string" | "stringOrUndefined" | "unknown";
+    type StringValue = "string" | "stringOrUndefined" | "stringOrNullish" | "unknown";
     const stringValues = new Map<string, StringValue>();
     function stringReceiver(node: ESTree.Node, field?: string): StringValue {
       const source = resolve(node);
@@ -147,12 +165,51 @@ export default defineRule({
       return result;
     }
 
+    function stringChoice(left: StringValue, right: StringValue): StringValue {
+      if (left === "unknown" || right === "unknown") return "unknown";
+      if (left === "stringOrNullish" || right === "stringOrNullish") return "stringOrNullish";
+      return left === right ? left : "stringOrUndefined";
+    }
+
     function stringDefault(value: StringValue, fallback: ESTree.Node) {
-      return value === "stringOrUndefined" ? stringReceiver(fallback) : value;
+      return value === "string" || value === "unknown" ? value : stringReceiver(fallback);
+    }
+
+    function stringBinding(node: ESTree.Node): StringValue {
+      if (parameterType(node)?.type === "TSStringKeyword") return "string";
+      const declaration = declarationOf(node);
+      if (
+        declaration?.type !== "VariableDeclarator" ||
+        declaration.id.type !== "Identifier" ||
+        declaration.parent.type !== "VariableDeclaration" ||
+        declaration.parent.kind !== "let" ||
+        declaration.parent.parent?.type !== "BlockStatement" ||
+        declaration.end > node.start ||
+        sourceCode.getScope(declaration).variableScope !== sourceCode.getScope(node).variableScope
+      )
+        return "unknown";
+
+      // An uninitialized let starts undefined. A guarded write can retain its previous value.
+      let value: StringValue = "stringOrUndefined";
+      for (const write of sources(node).toReversed()) {
+        if (write.test && write.alternate === undefined) return "unknown";
+        const next = stringReceiver(write.value);
+        value = write.test ? stringChoice(value, next) : next;
+      }
+      return value;
     }
 
     function stringValue(node: ESTree.Node, source: ESTree.Node, field?: string): StringValue {
       if (isUndefined(source)) return "stringOrUndefined";
+      if (source.type === "Literal" && source.value === null)
+        return field ? "stringOrUndefined" : "stringOrNullish";
+      if (
+        field &&
+        source.type === "LogicalExpression" &&
+        source.operator === "&&" &&
+        objectParameter(resolve(source.left))
+      )
+        return stringChoice("stringOrUndefined", stringReceiver(source.right, field));
       if (
         source.type === "ConditionalExpression" ||
         (source.type === "LogicalExpression" && source.operator === "??") ||
@@ -165,8 +222,7 @@ export default defineRule({
         const left = stringReceiver(conditional ? source.consequent : source.left, field);
         if (!conditional && !field) return stringDefault(left, source.right);
         const right = stringReceiver(conditional ? source.alternate : source.right, field);
-        if (left === "unknown" || right === "unknown") return "unknown";
-        return left === right ? left : "stringOrUndefined";
+        return stringChoice(left, right);
       }
       if (field) {
         const member = literalMember(node, field);
@@ -186,15 +242,16 @@ export default defineRule({
         }
         return "unknown";
       }
+      if (source.type === "Identifier") return stringBinding(source);
       if (source.type === "Literal" && typeof source.value === "string") return "string";
-      if (source.type !== "MemberExpression" && source.type !== "Property")
-        return parameterType(source)?.type === "TSStringKeyword" ? "string" : "unknown";
+      if (source.type !== "MemberExpression" && source.type !== "Property") return "unknown";
       const receiver = receiverOf(source);
       const name = propertyName(source);
       if (!receiver || !name) return "unknown";
       const member = stringReceiver(receiver, name);
+      // Unlike ??, a destructuring default preserves a null property.
       if (source.type === "Property" && source.value.type === "AssignmentPattern")
-        return stringDefault(member, source.value.right);
+        return member === "stringOrNullish" ? "unknown" : stringDefault(member, source.value.right);
       if (
         source.type === "MemberExpression" &&
         source.optional &&
