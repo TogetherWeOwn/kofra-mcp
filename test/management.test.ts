@@ -177,6 +177,33 @@ describe('management tool execution', () => {
 		}
 	);
 
+	it.each([
+		[429, '89'],
+		[503, '97']
+	] as const)(
+		'reports Retry-After for an unfamiliar retryable %i problem',
+		async (status, delay) => {
+			const requests = upstream(() =>
+				Response.json(
+					{ status, code: 'temporary_queue_limit', retryable: true, detail: TOKEN },
+					{ status, headers: { 'Retry-After': delay } }
+				)
+			);
+			const client = await connect('modern', AUTH);
+			try {
+				const result = await client.callTool({ name: 'usage_current', arguments: {} });
+				expect(result.isError).toBe(true);
+				expect(result.content).toEqual([
+					{ type: 'text', text: expect.stringContaining(`Retry-After is ${delay} seconds.`) }
+				]);
+				expect(JSON.stringify(result)).not.toContain(TOKEN);
+				expect(requests).toHaveLength(1);
+			} finally {
+				await client.close();
+			}
+		}
+	);
+
 	it('reports only valid Retry-After seconds for the matching call', async () => {
 		const requests = upstream((request) => {
 			const read = request.method === 'GET';

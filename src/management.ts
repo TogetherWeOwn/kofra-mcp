@@ -220,16 +220,19 @@ function safeError(
 	operation: 'read' | 'write',
 	retryAfter?: number
 ): CallToolResult {
-	let text = errorText(error, operation);
+	let text = errorText(error, operation, retryAfter);
 	if (error instanceof KofraError) {
-		if (retryAfter !== undefined && errorsByCode.get(error.code)?.retryable)
+		const retryable =
+			errorsByCode.get(error.code)?.retryable ??
+			(error.retryable === true && (error.status === 429 || error.status === 503));
+		if (retryable && retryAfter !== undefined)
 			text += ` Retry-After is ${retryAfter} ${retryAfter === 1 ? 'second' : 'seconds'}.`;
 		if (REQUEST_ID.test(error.requestId)) text += ` Kofra request ID: ${error.requestId}.`;
 	}
 	return fail(text);
 }
 
-function errorText(error: unknown, operation: 'read' | 'write'): string {
+function errorText(error: unknown, operation: 'read' | 'write', retryAfter?: number): string {
 	if (error instanceof KofraError) {
 		const entry = errorsByCode.get(error.code);
 		if (entry) {
@@ -243,6 +246,8 @@ function errorText(error: unknown, operation: 'read' | 'write'): string {
 		if (operation === 'read') {
 			if (error.status === 429)
 				return 'Kofra is limiting requests. Wait before retrying this read once.';
+			if (error.status === 503 && error.retryable === true && retryAfter !== undefined)
+				return 'Kofra is temporarily unavailable. Wait before retrying this read once.';
 			if (error.status === 502 || error.status === 503 || error.status === 504)
 				return 'Kofra is temporarily unavailable. Wait briefly, then retry this read once.';
 		}
