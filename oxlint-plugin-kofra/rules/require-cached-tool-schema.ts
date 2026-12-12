@@ -217,6 +217,10 @@ export default defineRule({
       return pending;
     }
 
+    function isUndefined(node: ESTree.Node) {
+      return node.type === "Identifier" && node.name === "undefined" && !declarationOf(node);
+    }
+
     function helperKind(node: ESTree.Node, guards: Guards): Set<Helper> {
       const target = resolve(node);
       if (target.type === "ConditionalExpression") {
@@ -263,12 +267,22 @@ export default defineRule({
         if (
           target.type === "Property" &&
           object.type === "ObjectExpression" &&
-          receiver === object
+          Option.getOrUndefined(unwrapExpression(receiver)) === object
         ) {
+          let member: ESTree.Node | undefined;
           for (const property of object.properties.toReversed()) {
             if (property.type === "SpreadElement" || !propertyName(property)) return unknown;
-            if (propertyName(property) === name) return helperKind(property.value, guards);
+            if (propertyName(property) === name) {
+              member = property.value;
+              break;
+            }
           }
+          if (
+            target.value.type === "AssignmentPattern" &&
+            (!member || isUndefined(resolve(member)))
+          )
+            return helperKind(target.value.right, guards);
+          return member ? helperKind(member, guards) : empty;
         }
         if (name === "cacheToolSchema" && onlyHelper(receiver, guards, "namespace"))
           return new Set(["cache"]);
@@ -332,9 +346,7 @@ export default defineRule({
       if (
         test.type === "BinaryExpression" &&
         (test.operator === "!==" || test.operator === "===") &&
-        test.right.type === "Identifier" &&
-        test.right.name === "undefined" &&
-        !declarationOf(test.right)
+        isUndefined(test.right)
       )
         return test;
     }
@@ -382,23 +394,17 @@ export default defineRule({
         const version =
           writes.findLast((ref) => ref.writeExpr && ref.writeExpr.end <= position)?.identifier ??
           definition.name;
-        key = (comparison ? "defined" : "truthy") + version.start;
+        key = (comparison && !objectParameter(test) ? "defined" : "truthy") + version.start;
       }
       const known = guards.get(key);
       if (known !== undefined) return known === value ? guards : undefined;
       const facts = new Map(guards).set(key, value);
       if (captured && !visiting.has(capture)) {
         // Test the value at the capture site. False and null are both defined.
-        const field = capture.type === "Property" ? propertyName(capture) : undefined;
         let selected: Guards | undefined;
-        const missing = check(
-          capture,
-          field === "inputSchema" || field === "outputSchema" ? field : undefined,
-          (kind, path) => {
-            if ((!!comparison || kind === "truthy") === value) selected = join(selected, path);
-          },
-          facts,
-        );
+        const missing = probeCondition(capture, facts, (kind, path) => {
+          if ((!!comparison || kind === "truthy") === value) selected = join(selected, path);
+        });
         return value ? selected : join(selected, missing);
       }
       const source = subject.type === "Identifier" ? sources(subject)[0] : undefined;
@@ -446,6 +452,18 @@ export default defineRule({
       | "schema"
       | Probe
       | { property: string; next: Selection; missing: Guards | undefined };
+
+    // A guard can return false even when it selects a schema. Only the
+    // captured field itself can establish that its value is a schema.
+    function probeCondition(test: ESTree.Node, guards: Guards, probe: Probe) {
+      const field = test.type === "Property" ? propertyName(test) : undefined;
+      return check(
+        test,
+        field === "inputSchema" || field === "outputSchema" ? field : undefined,
+        probe,
+        guards,
+      );
+    }
 
     // Return the paths that still need a schema. A fallback or earlier spread only applies there.
     function check(
@@ -538,7 +556,7 @@ export default defineRule({
           const yes = assume(guards, test, true);
           let no = assume(guards, test, false);
           if (shortCircuit && no) {
-            no = visit(test, no, (kind, path) => {
+            no = probeCondition(test, no, (kind, path) => {
               if (kind !== "truthy") shortCircuit(kind, path);
             });
           }
@@ -548,7 +566,7 @@ export default defineRule({
         // Probe a saved condition once. Combine equal short-circuit values so
         // each additional guard adds a bounded number of visits.
         const outcomes: Partial<Record<Outcome, Guards>> = {};
-        const missing = visit(subject, guards, (kind, path) => {
+        const missing = probeCondition(subject, guards, (kind, path) => {
           outcomes[kind] = join(outcomes[kind], path) ?? path;
         });
         const known = guards.get(saved);
@@ -578,7 +596,7 @@ export default defineRule({
         while (typeof target === "object") target = target.next;
         if (typeof target === "function") {
           target("truthy", path);
-          if (!key && (typeof part === "object" || !objectParameter(node))) target("falsy", path);
+          if (!key) target("falsy", path);
         }
       }
 
@@ -586,13 +604,18 @@ export default defineRule({
       let remaining: Guards | undefined = guards;
       if (value.type === "Identifier") {
         let missing: Guards | undefined;
-        const pending = eachSource(value, field, guards, (source, selected) => {
+        let pending = eachSource(value, field, guards, (source, selected) => {
           const result = source.property
             ? checkWrite(source.value, selected)
             : visit(source.value, selected);
           missing = join(missing, result);
         });
-        if (
+        if (pending && typeof part === "function" && objectParameter(value)) {
+          // A destructured optional object carries the same presence fact as its source.
+          const present = assume(pending, value, true);
+          if (present) part("truthy", present);
+          pending = assume(pending, value, false);
+        } else if (
           pending &&
           value.name !== "undefined" &&
           declarationOf(value)?.type !== "VariableDeclarator"
@@ -614,8 +637,7 @@ export default defineRule({
           (value.type === "UnaryExpression" && value.operator === "!") ||
           booleanOperand(value, guards))
       ) {
-        const yes = assume(guards, value, true);
-        const no = assume(guards, value, false);
+        const { yes, no } = branches(value, undefined);
         if (yes) part("truthy", yes);
         if (no) part("falsy", no);
         remaining = undefined;

@@ -1118,6 +1118,8 @@ for (const alias of [
   "let convert; convert = globalThis.Boolean;",
   "let convert = Boolean; if (workspace) convert = globalThis.Boolean;",
   "let convert = workspace && Boolean; convert ??= globalThis.Boolean;",
+  "const { convert } = { convert: Boolean } as const;",
+  "const { convert = Boolean } = { convert: undefined };",
   "const { convert } = { convert: Boolean };",
 ]) {
   const setup = `${alias} let selected = convert(workspace) && shared;`;
@@ -1148,4 +1150,95 @@ for (const [fallback, expectCache] of [
       "...selected",
     ),
   );
+}
+
+for (const [setup, flag, expectCache] of [
+  ["", "workspace", rule.valid],
+  ["const { enabled } = { enabled: workspace };", "enabled", rule.valid],
+  ["const enabled = (workspace && true) ?? false;", "enabled", rule.invalid],
+] as const) {
+  expectCache(
+    `checks the undefined replacement for ${setup || flag}`,
+    registration(
+      `${setup} let active = ${flag} ? shared.inputSchema : readInput;
+       if (${flag} === undefined) active = shared.inputSchema;`,
+      "inputSchema: active",
+      optionalWorkspace,
+    ),
+  );
+  expectCache(
+    `checks the truthy replacement for ${setup || flag}`,
+    registration(
+      `${setup} let active = ${flag} !== undefined ? readInput : shared.inputSchema;
+       if (${flag}) active = shared.inputSchema;`,
+      "inputSchema: active",
+      optionalWorkspace,
+    ),
+  );
+}
+
+const capturedCall = "const { enabled } = { enabled: Object.is(workspace, undefined) };";
+const conditionalCall =
+  'const enabled = workspace ? workspace.origin.startsWith("http://") : true;';
+const selectedInput = "(enabled ? shared.inputSchema : undefined)";
+for (const setup of [capturedCall, conditionalCall]) {
+  for (const [fallback, expectCache] of [
+    ["raw", rule.invalid],
+    ["shared", rule.valid],
+  ] as const) {
+    expectCache(
+      `checks the ${fallback} options fallback after ${setup}`,
+      registration(
+        `${setup} ${raw} const chosen = enabled ? shared : undefined;
+         const selected = chosen ?? ${fallback};`,
+        "...selected",
+        optionalWorkspace,
+      ),
+    );
+    expectCache(
+      `checks the ${fallback} input fallback after ${setup}`,
+      registration(
+        setup,
+        `inputSchema: ${selectedInput} ?? ${fallback === "raw" ? "readInput" : "shared.inputSchema"}`,
+        optionalWorkspace,
+      ),
+    );
+  }
+}
+
+rule.invalid(
+  "reports both schema fallbacks behind the same captured call",
+  registration(
+    `${capturedCall} const readOutput = z.object({});`,
+    `inputSchema: ${selectedInput} ?? readInput,
+     outputSchema: (enabled ? shared.outputSchema : undefined) ?? readOutput`,
+    optionalWorkspace,
+  ),
+  (output) => {
+    assert.include(output, "Define inputSchema");
+    assert.include(output, "Define outputSchema");
+  },
+);
+
+for (const side of ["left", "right"]) {
+  const conditions = Array.from({ length: 9 }, (_, i) => {
+    const previous = `convert(flag${i})`;
+    const next = `!!workspace[${i + 1}]`;
+    const test = side === "left" ? `${previous} && ${next}` : `${next} && ${previous}`;
+    return `const flag${i + 1} = ${test};`;
+  }).join("\n");
+  for (const [fallback, expectCache] of [
+    ["shared", rule.valid],
+    [localOutput, rule.invalid],
+  ] as const) {
+    expectCache(
+      `checks the ${fallback} fallback with a saved Boolean on the ${side}`,
+      registration(
+        `const { convert } = { convert: Boolean };
+         const flag0 = !!workspace[0]; ${conditions}
+         let selected = flag9 && shared; if (!selected) selected ||= ${fallback};`,
+        "...selected",
+      ),
+    );
+  }
 }
