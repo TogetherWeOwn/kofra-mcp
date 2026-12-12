@@ -374,3 +374,133 @@ rule.invalid(
     }, run);
   }`,
 );
+
+rule.invalid(
+  "reads the previous local cache on the right of a reassignment",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let active = cacheToolSchema(readInput);
+    active = workspace ? shared : active;
+    server.registerTool("docs_read", { inputSchema: active }, run);
+  }`,
+);
+
+rule.invalid(
+  "keeps the previous options when a spread reads its own binding",
+  `const shared = { inputSchema: cacheToolSchema(readInput) };
+  function register(server, workspace) {
+    let options = { inputSchema: cacheToolSchema(readInput) };
+    options = { ...options, ...(workspace && shared) };
+    server.registerTool("docs_read", options, run);
+  }`,
+);
+
+rule.invalid(
+  "follows a direct property write that enables a fallback",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    const options = { inputSchema: shared };
+    if (workspace) options.inputSchema = undefined;
+    server.registerTool("docs_read", {
+      inputSchema: options.inputSchema ?? cacheToolSchema(readInput),
+    }, run);
+  }`,
+);
+
+rule.valid(
+  "uses the shared property assigned under the registration guard",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    const options = { inputSchema: z.object({}) };
+    if (workspace) options.inputSchema = shared;
+    server.registerTool("docs_read", {
+      inputSchema: shared, ...(workspace && { inputSchema: options.inputSchema }),
+    }, run);
+  }`,
+);
+
+rule.valid(
+  "excludes writes from the opposite else branch",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let active;
+    if (workspace) active = shared;
+    else active = z.object({});
+    server.registerTool("docs_read", {
+      inputSchema: shared, ...(workspace && { inputSchema: active }),
+    }, run);
+  }`,
+);
+
+rule.valid(
+  "keeps only the last write in a single guarded block",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let active = shared;
+    if (workspace?.origin) {
+      active = z.object({});
+      active = shared;
+    }
+    server.registerTool("docs_read", { inputSchema: active }, run);
+  }`,
+);
+
+rule.valid(
+  "accepts a cache initialized in a module-level block",
+  `let inputSchema;
+  if (enabled) { inputSchema = cacheToolSchema(readInput); }
+  server.registerTool("docs_read", { inputSchema }, run);`,
+);
+
+rule.valid(
+  "negates a saved Boolean consistently across selection and override",
+  `const shared = { inputSchema: cacheToolSchema(readInput) };
+  const raw = z.object({});
+  function register(server, workspace) {
+    const enabled = workspace !== undefined;
+    const active = enabled ? shared.inputSchema : raw;
+    server.registerTool("docs_read", { inputSchema: active, ...(!enabled && shared) }, run);
+  }`,
+);
+
+rule.invalid(
+  "detects a widened guard after the schema was selected",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let enabled = workspace !== undefined;
+    const active = enabled ? shared : z.object({});
+    enabled ||= true;
+    server.registerTool("docs_read", { inputSchema: shared, ...(enabled && { inputSchema: active }) }, run);
+  }`,
+);
+
+rule.valid(
+  "recognizes a cache helper destructured from the tool schema namespace",
+  `import * as helpers from "./tool-schema";
+  const { cacheToolSchema: prepare } = helpers;
+  const inputSchema = prepare(readInput);
+  server.registerTool("docs_read", { inputSchema }, run);`,
+);
+
+rule.invalid(
+  "rejects a same-named export from another module",
+  `import * as other from "./identity";
+  const prepare = other.cacheToolSchema;
+  const inputSchema = prepare(readInput);
+  server.registerTool("docs_read", { inputSchema }, run);`,
+);
+
+for (const write of [
+  "prepare &&= schema => schema",
+  "(prepare as typeof helpers.cacheToolSchema) = schema => schema",
+  "({ cacheToolSchema: prepare } = { cacheToolSchema: schema => schema })",
+]) {
+  rule.invalid(
+    `rejects a replaced helper after ${write}`,
+    `import * as helpers from "./tool-schema";
+    let prepare = helpers.cacheToolSchema;
+    ${write};
+    const inputSchema = prepare(readInput);
+    server.registerTool("docs_read", { inputSchema }, run);`,
+  );
+}
