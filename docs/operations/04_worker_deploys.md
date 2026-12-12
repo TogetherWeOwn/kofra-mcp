@@ -11,6 +11,8 @@ discovery and search anonymously and verify that `/mcp` offers only documentatio
 
 A temporary checker Worker runs the workspace canary through a private service binding to the release
 Worker. Its short-lived `workers.dev` trigger takes a signed assertion and returns a signed success proof.
+A failed canary returns the failed check's fixed message instead, which the deploy log prints. Any other
+error returns a generic message, so the log never quotes an API reply or the fixture bearer.
 The fixture bearer is a checker Worker secret. The canary verifies the empty fixture workspace's identity,
 reads buckets and usage with the `buckets:read` and `usage:read` scopes, and checks that invalid credentials
 and out-of-scope reads are refused. Rotate the fixture token more than 14 days before expiry. Both probe

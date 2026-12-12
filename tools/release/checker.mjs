@@ -9,12 +9,21 @@ import {
 	TRIGGER_HEADER,
 	TRIGGER_PATH
 } from './canary-worker.mjs';
-import { check, ReleaseError, validateFixture, VERSION_ID } from './smoke-checks.mjs';
+import { check, readCapped, ReleaseError, validateFixture, VERSION_ID } from './smoke-checks.mjs';
 
 const CHECKER_PREFIX = 'ts-kofra-mcp-releasecanary-checker-';
 const CHECKER_NAME = /^ts-kofra-mcp-releasecanary-checker-[0-9a-f]{24}$/;
 const MODULES = ['canary-worker.mjs', 'smoke-checks.mjs'];
 const CHECKER_WINDOW_MS = 5 * 60_000;
+
+// Keep one short printable line so a reason cannot add lines or commands to the CI log.
+async function failureReason(response) {
+	const line = (await readCapped(response))
+		.replace(/[^\x20-\x7e]+/g, ' ')
+		.trim()
+		.slice(0, 200);
+	return line ? `: ${line}` : '';
+}
 
 export function newCheckerName() {
 	return `${CHECKER_PREFIX}${randomBytes(12).toString('hex')}`;
@@ -119,14 +128,16 @@ export async function runChecker({
 					throw new ReleaseError('Private canary invocation timed out');
 				return undefined;
 			});
-			await response?.body?.cancel();
 			if (response && response.status !== 404) {
-				check(
-					response.status === 204 && response.headers.get(PROOF_HEADER) === proof,
-					'Private canary failed or returned no signed success proof'
-				);
+				const signed = response.status === 204 && response.headers.get(PROOF_HEADER) === proof;
+				if (!signed)
+					throw new ReleaseError(
+						`Private canary failed or returned no signed success proof${await failureReason(response)}`
+					);
+				await response.body?.cancel();
 				break;
 			}
+			await response?.body?.cancel();
 			check(Date.now() < deadline, 'The release checker did not start serving');
 			await delay(5_000);
 		}

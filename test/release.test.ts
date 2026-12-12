@@ -322,7 +322,7 @@ describe('checker lifecycle', () => {
 		expect(fetch).not.toHaveBeenCalled();
 	});
 
-	it('tells the trigger only the status of a failed canary', async () => {
+	it('tells the trigger only a fixed reason for a failed canary', async () => {
 		const secret = btoa('x'.repeat(32));
 		const trigger = await checkerTrigger(await checkerKey(secret));
 		const response = await checker.fetch(
@@ -341,8 +341,11 @@ describe('checker lifecycle', () => {
 			}
 		);
 		expect(response.status).toBe(500);
-		expect([...response.headers]).toEqual([['cache-control', 'no-store']]);
-		expect(await response.text()).toBe('');
+		expect([...response.headers]).toEqual([
+			['cache-control', 'no-store'],
+			['content-type', 'text/plain; charset=utf-8']
+		]);
+		expect(await response.text()).toBe('The release checks failed unexpectedly');
 	});
 
 	it('records the checker name before its upload starts', async () => {
@@ -377,7 +380,9 @@ describe('checker lifecycle', () => {
 
 	it.each([
 		['pass', null],
-		['wrong-version', 'no signed success proof'],
+		['wrong-version', 'no signed success proof: A response came from another Worker version'],
+		['binding-error', 'no signed success proof: The release checks failed unexpectedly'],
+		['noisy-reason', 'no signed success proof: first ::warning::injected x'],
 		['wrong-proof-version', 'no signed success proof'],
 		['unsigned', 'no signed success proof'],
 		['upload-uncertain', 'upload interrupted'],
@@ -420,6 +425,8 @@ describe('checker lifecycle', () => {
 			expect(request.headers.has('Authorization')).toBe(false);
 			expect(request.headers.get(TRIGGER_HEADER)).not.toContain(TOKEN);
 			if (scenario === 'unsigned') return new Response(null, { status: 204 });
+			if (scenario === 'noisy-reason')
+				return new Response(`first\n::warning::injected\u0007${'x'.repeat(300)}`, { status: 500 });
 			if (scenario === 'wrong-proof-version') {
 				const key = await checkerKey(String(bindings.CHECKER_KEY));
 				return new Response(null, {
@@ -430,7 +437,11 @@ describe('checker lifecycle', () => {
 			if (scenario === 'trigger-timeout')
 				throw new DOMException('request timed out', 'TimeoutError');
 			if (scenario === 'wrong-version') served = wrongVersion;
-			return checker.fetch(request, { ...bindings, RELEASE_WORKER: { fetch: bindingFetch } });
+			const release =
+				scenario === 'binding-error'
+					? { fetch: () => Promise.reject(new Error(`upstream quoted ${TOKEN}`)) }
+					: { fetch: bindingFetch };
+			return checker.fetch(request, { ...bindings, RELEASE_WORKER: release });
 		});
 		// The Worker resends wrong-version answers; skip its default pauses between attempts.
 		if (scenario === 'wrong-version') {
@@ -449,6 +460,14 @@ describe('checker lifecycle', () => {
 		});
 		if (expectedError) await expect(result).rejects.toThrow(expectedError);
 		else await expect(result).resolves.toBeUndefined();
+		// The reason is one printable line of at most 200 characters, naming no error detail.
+		const message = await result.then(
+			() => '',
+			(error: Error) => error.message
+		);
+		expect(message).toMatch(/^[\x20-\x7e]*$/);
+		expect(message).not.toContain(TOKEN);
+		expect(message.length).toBeLessThanOrEqual(260);
 		if (scenario === 'wrong-version') expect(bindingFetch).toHaveBeenCalledTimes(30);
 		if (scenario === 'trigger-timeout') expect(fetchTrigger).toHaveBeenCalledTimes(1);
 		expect(api.mock.calls.slice(-2)).toEqual([
