@@ -620,3 +620,115 @@ rule.valid(
     server.registerTool("docs_read", { inputSchema: enabled ? shared : selected }, run);
   }`,
 );
+
+for (const [operator, field] of [
+  ["??=", "inputSchema"],
+  ["||=", "outputSchema"],
+]) {
+  rule.invalid(
+    `checks the ${field} supplied by a whole options ${operator} fallback`,
+    `const shared = { ${field}: cacheToolSchema(schema) };
+    function register(server, workspace) {
+      let selected = workspace ? shared : undefined;
+      selected ${operator} { ${field}: cacheToolSchema(schema) };
+      server.registerTool("docs_read", { ...selected }, run);
+    }`,
+    (output) => assert.include(output, `Define ${field}`),
+  );
+}
+
+rule.invalid(
+  "checks a retained local schema after filling in missing options",
+  `const shared = { inputSchema: cacheToolSchema(readInput) };
+  function register(server, workspace) {
+    let selected = workspace ? { inputSchema: cacheToolSchema(readInput) } : undefined;
+    selected ??= shared;
+    server.registerTool("docs_read", { inputSchema: selected.inputSchema }, run);
+  }`,
+);
+
+rule.valid(
+  "keeps an existing options object even when it lacks the schema field",
+  `const shared = cacheToolSchema(readInput);
+  function register(server) {
+    let selected = {};
+    selected ||= { inputSchema: cacheToolSchema(readInput) };
+    server.registerTool("docs_read", { inputSchema: shared, ...selected }, run);
+  }`,
+);
+
+for (const setup of [
+  "let { inputSchema: active } = shared;",
+  "let active; ({ inputSchema: active } = shared);",
+]) {
+  rule.invalid(
+    `checks a logical replacement after ${setup}`,
+    `const shared = { inputSchema: cacheToolSchema(readInput) };
+    function register(server, workspace) {
+      ${setup}
+      if (workspace) active &&= cacheToolSchema(readInput);
+      server.registerTool("docs_read", { inputSchema: active }, run);
+    }`,
+  );
+}
+
+for (const capture of [
+  "const selected = (prepare = identity);",
+  "let selected = prepare; selected &&= ((prepare as typeof cacheToolSchema) = identity);",
+  "let selected = prepare; if (enabled) selected = identity; else selected = (prepare ||= identity);",
+]) {
+  rule.invalid(
+    `checks the resulting helper in ${capture}`,
+    `import { cacheToolSchema } from "./tool-schema";
+    let prepare = cacheToolSchema;
+    const identity = schema => schema;
+    ${capture}
+    const inputSchema = selected(readInput);
+    server.registerTool("docs_read", { inputSchema }, run);`,
+  );
+}
+
+rule.valid(
+  "accepts a helper restored after either truthy choice",
+  `import { cacheToolSchema } from "./tool-schema";
+  let selected = cacheToolSchema;
+  if (enabled) selected &&= schema => schema;
+  selected &&= cacheToolSchema;
+  const inputSchema = selected(readInput);
+  server.registerTool("docs_read", { inputSchema }, run);`,
+);
+
+for (const write of ["if (enabled) enabled ||= true;", "if (!enabled) enabled &&= false;"]) {
+  const or = write.includes("||=");
+  rule.valid(
+    `keeps the previous Boolean when the guard excludes the write in ${write}`,
+    `const shared = cacheToolSchema(readInput);
+    function register(server, workspace) {
+      let enabled = workspace !== undefined;
+      const selected = enabled ? ${or ? "shared : z.object({})" : "z.object({}) : shared"};
+      ${write}
+      const inputSchema = enabled ? ${or ? "selected : shared" : "shared : selected"};
+      server.registerTool("docs_read", { inputSchema }, run);
+    }`,
+  );
+}
+
+rule.valid(
+  "keeps false options through a nullish assignment",
+  `const shared = { inputSchema: cacheToolSchema(readInput) };
+  function register(server, workspace) {
+    let selected = workspace ? shared : false;
+    selected ??= { inputSchema: cacheToolSchema(readInput) };
+    server.registerTool("docs_read", { ...shared, ...selected }, run);
+  }`,
+);
+
+rule.valid(
+  "keeps the original helper when an outer assignment skips the inner write",
+  `import { cacheToolSchema } from "./tool-schema";
+  let prepare = cacheToolSchema;
+  let active = prepare;
+  active ??= (prepare = schema => schema);
+  const inputSchema = prepare(readInput);
+  server.registerTool("docs_read", { inputSchema }, run);`,
+);
