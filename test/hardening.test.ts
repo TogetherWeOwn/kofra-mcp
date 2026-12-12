@@ -94,9 +94,6 @@ describe('stripControls, invisible and formatting characters', () => {
 	});
 });
 
-// eslint-disable-next-line kofra/no-wall-clock-in-tests -- Vitest's timeout cannot stop a synchronous regex match, so only a budget fails one that backtracks. These inputs take milliseconds, and over a second with a backtracking pattern.
-const now = () => performance.now();
-
 describe('stripControls, unterminated strings', () => {
 	it('removes an unterminated OSC or DCS payload up to the end of its line', () => {
 		expect(stripControls('a\u001b]0;evil title')).toBe('a');
@@ -106,15 +103,16 @@ describe('stripControls, unterminated strings', () => {
 		expect(stripControls('a\u001b]0;one\u001b[31mred')).toBe('ared');
 	});
 
-	it('strips a 1 MiB unterminated introducer and many short ones completely, in linear time', () => {
+	it('strips a 1 MiB unterminated introducer and many short ones within 250 ms of CPU time', () => {
 		const inputs = [
 			`start\u001b]${'x'.repeat(1024 * 1024)}`,
 			`${'\u001b]x'.repeat(20_000)}end`,
 			'\u009dx'.repeat(20_000)
 		];
-		const start = now();
+		const start = process.threadCpuUsage();
 		const outputs = inputs.map(stripControls);
-		expect(now() - start).toBeLessThan(250);
+		const { user, system } = process.threadCpuUsage(start);
+		expect(user + system).toBeLessThan(250_000);
 		expect(outputs).toEqual(['start', '', '']);
 	});
 });
@@ -290,7 +288,7 @@ describe('browser preflight for the MCP transports', () => {
 		}
 	);
 
-	it('exposes the MCP response headers the client reads', async () => {
+	it('exposes the MCP session and protocol version headers', async () => {
 		const res = await call('/docs', {
 			method: 'POST',
 			headers: { ...MCP_HEADERS, Origin: 'https://kofra.app' },
@@ -302,8 +300,6 @@ describe('browser preflight for the MCP transports', () => {
 				.split(',')
 				.map((h) => h.trim().toLowerCase())
 		);
-		// The SDK client reads Mcp-Session-Id (legacy sessions) and the
-		// negotiated protocol version; Content-Type is always readable.
 		for (const h of ['mcp-session-id', 'mcp-protocol-version'])
 			expect(exposed.has(h), h).toBe(true);
 	});

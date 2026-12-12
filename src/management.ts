@@ -255,7 +255,6 @@ type SameFields<A, B> = [Fields<A>] extends [Fields<B>]
 		? true
 		: false
 	: false;
-// Compares field names only. The schemas narrow values the SDK types leave as plain strings and numbers.
 type Matching<Output extends z.ZodType, Response> =
 	SameFields<z.output<Output>, Response> extends true
 		? unknown

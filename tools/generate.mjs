@@ -290,8 +290,10 @@ function buildIndex(pages) {
 	return { avgLength: Math.round(avg * 1000) / 1000, lengths, postings: sorted };
 }
 
+const isGuide = (slug) => !slug.includes('/');
+
 const GROUPS = [
-	{ heading: 'Guides', match: (slug) => !slug.includes('/') },
+	{ heading: 'Guides', match: isGuide },
 	{ heading: 'API reference', match: (slug) => slug.startsWith('api/') },
 	{ heading: 'Errors', match: (slug) => slug.startsWith('errors/') }
 ];
@@ -426,8 +428,7 @@ export function brokenReferences(pages, doc) {
 			else if (fragment && !anchors.has(fragment))
 				broken.push(`${slug}.md links to ${href}, which names no heading on that page`);
 		}
-		// api/ and errors/ pages name operation IDs and event types the same way.
-		if (slug.includes('/')) continue;
+		if (!isGuide(slug)) continue;
 		for (const [, path] of text.matchAll(/`([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+)`/g)) {
 			const [head, ...rest] = path.split('.');
 			const roots = fields.get(head);

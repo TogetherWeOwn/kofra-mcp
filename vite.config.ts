@@ -14,7 +14,6 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    // Fixture subprocesses must not inherit the outer task runner’s cache policy.
     env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "" },
     exclude: TEST_EXCLUDE,
     hookTimeout: 60_000,
@@ -119,7 +118,6 @@ export default defineConfig({
         rules: { "kofra/require-cached-tool-schema": "error" },
       },
       {
-        // e2e drives a real wrangler dev process, so it waits on the real clock.
         files: ["e2e/**"],
         rules: {
           "kofra/no-polling-loop-in-tests": "off",
