@@ -167,3 +167,76 @@ rule.valid(
     return { inputSchema: JSON.parse(text) };
   }`,
 );
+
+rule.valid(
+  "uses the spread guard to select the shared schema",
+  `const shared = cacheToolSchema(readInput);
+  const raw = z.object({});
+  function register(server, workspace) {
+    const prepared = workspace ? shared : raw;
+    const active = prepared;
+    server.registerTool("docs_read", {
+      inputSchema: shared, ...(workspace && { inputSchema: active }),
+    }, run);
+  }`,
+);
+
+rule.valid(
+  "ignores the choice replaced by a later guarded spread",
+  `const shared = { inputSchema: cacheToolSchema(readInput) };
+  const raw = z.object({});
+  function register(server, workspace) {
+    const prepared = workspace ? raw : shared.inputSchema;
+    const active = prepared;
+    server.registerTool("docs_read", { inputSchema: active, ...(workspace && shared) }, run);
+  }`,
+);
+
+rule.valid(
+  "allows a module cache built through a constant helper alias",
+  `import { cacheToolSchema } from "./tool-schema";
+  const prepare = cacheToolSchema;
+  const shared = prepare(readInput);
+  function register(server) {
+    const inputSchema = shared;
+    server.registerTool("docs_read", { inputSchema }, run);
+  }`,
+);
+
+rule.invalid(
+  "checks a local schema before a logical OR fallback",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    const active = !workspace && cacheToolSchema(readInput);
+    server.registerTool("docs_read", { inputSchema: active || shared }, run);
+  }`,
+);
+
+rule.invalid(
+  "checks a local schema before a nullish fallback",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    const active = workspace ? undefined : cacheToolSchema(readInput);
+    server.registerTool("docs_read", { inputSchema: active ?? shared }, run);
+  }`,
+);
+
+rule.valid(
+  "skips a fallback when the spread guard guarantees the shared schema",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    const active = workspace && shared;
+    server.registerTool("docs_read", {
+      inputSchema: shared, ...(workspace && { inputSchema: active || cacheToolSchema(readInput) }),
+    }, run);
+  }`,
+);
+
+rule.invalid(
+  "checks a fallback that still supplies a schema",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    const active = workspace ? shared : undefined;
+    server.registerTool("docs_read", { inputSchema: active ?? cacheToolSchema(readInput) }, run);
+  }`,
+);
