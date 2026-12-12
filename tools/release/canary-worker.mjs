@@ -1,4 +1,4 @@
-import { checkCanary } from './smoke-checks.mjs';
+import { checkCanary, ReleaseError } from './smoke-checks.mjs';
 
 export const TRIGGER_PATH = '/check';
 export const TRIGGER_HEADER = 'X-Canary-Trigger';
@@ -26,8 +26,8 @@ export async function checkerProof(key, version) {
 	);
 }
 
-function reply(status, headers) {
-	return new Response(null, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
+function reply(status, headers, body = null) {
+	return new Response(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
 }
 
 export default {
@@ -41,12 +41,18 @@ export default {
 		)
 			return reply(404);
 
+		let key;
 		try {
-			const key = await checkerKey(env.CHECKER_KEY);
+			key = await checkerKey(env.CHECKER_KEY);
 			if (
 				!(await crypto.subtle.verify('HMAC', key, decode(trigger), encoder.encode(TRIGGER_CONTEXT)))
 			)
 				return reply(404);
+		} catch {
+			return reply(500);
+		}
+
+		try {
 			await checkCanary(
 				{
 					token: env.MCP_CANARY_TOKEN,
@@ -56,8 +62,12 @@ export default {
 				(input, init) => env.RELEASE_WORKER.fetch(new Request(input, init))
 			);
 			return reply(204, { [PROOF_HEADER]: await checkerProof(key, env.RELEASE_VERSION) });
-		} catch {
-			return reply(500);
+		} catch (error) {
+			// Only the signed trigger reaches this, but CI prints the reason in a public log. Release
+			// checks fail with fixed messages; other errors can quote API replies, so name none of them.
+			const reason =
+				error instanceof ReleaseError ? error.message : 'The release checks failed unexpectedly';
+			return reply(500, { 'Content-Type': 'text/plain; charset=utf-8' }, reason);
 		}
 	}
 };
