@@ -33,7 +33,15 @@ export function bearerToken(request?: Request): string | undefined {
 }
 
 // Keep the SDK's manual redirect mode. Workerd supports manual and follow.
-export async function boundedApiResponse(response: Response): Promise<Response> {
+export async function boundedApiResponse(
+	response: Response,
+	method: string | undefined
+): Promise<Response> {
+	// The SDK returns undefined for every empty 2xx, but only 204 confirms a DELETE.
+	if (method === 'DELETE' && response.ok && response.status !== 204) {
+		await response.body?.cancel();
+		throw new Error('Unconfirmed deletion');
+	}
 	if (!response.body) return response;
 	let bytes = 0;
 	const bounded = response.body.pipeThrough(

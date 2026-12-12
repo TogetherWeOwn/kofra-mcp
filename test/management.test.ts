@@ -319,6 +319,26 @@ describe('management tool execution', () => {
 		}
 	});
 
+	it.each([200, 202, 204])('confirms deletes only on 204 for an empty HTTP %i', async (status) => {
+		const requests = upstream(() => new Response(null, { status }));
+		const client = await connect('modern', AUTH);
+		try {
+			const removed = await client.callTool({
+				name: 'bucket_delete',
+				arguments: { bucket: 'backups', confirm: true }
+			});
+			const revoked = await client.callTool({
+				name: 'key_revoke',
+				arguments: { key_id: KEY, confirm: true }
+			});
+			expect(requests.map((request) => request.method)).toEqual(['DELETE', 'DELETE']);
+			expect(Boolean(removed.isError)).toBe(status !== 204);
+			expect(Boolean(revoked.isError)).toBe(status !== 204);
+		} finally {
+			await client.close();
+		}
+	});
+
 	it('gets and creates buckets, and lets the API enforce non-empty and console approval rules', async () => {
 		const requests = upstream((r) => {
 			if (r.method === 'POST') return Response.json(BUCKET, { status: 201 });
