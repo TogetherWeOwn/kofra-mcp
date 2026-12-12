@@ -504,3 +504,119 @@ for (const write of [
     server.registerTool("docs_read", { inputSchema }, run);`,
   );
 }
+
+rule.invalid(
+  "checks the fallback outside a guarded nullish assignment",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let active;
+    if (workspace) active ??= shared;
+    server.registerTool("docs_read", { inputSchema: active ?? cacheToolSchema(readInput) }, run);
+  }`,
+);
+
+rule.invalid(
+  "keeps the path that bypasses a logical property write",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    const options = {};
+    if (!workspace) { options.inputSchema ||= shared; }
+    server.registerTool("docs_read", { inputSchema: options.inputSchema ?? cacheToolSchema(readInput) }, run);
+  }`,
+);
+
+rule.valid(
+  "skips a logical assignment when only the other branch clears the schema",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let active = shared;
+    if (workspace) active = undefined;
+    else active ??= cacheToolSchema(readInput);
+    server.registerTool("docs_read", { inputSchema: active ?? shared }, run);
+  }`,
+);
+
+rule.valid(
+  "skips a replacement when the schema is absent in that branch",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let active = workspace ? shared : undefined;
+    if (!workspace) active &&= cacheToolSchema(readInput);
+    server.registerTool("docs_read", { inputSchema: active ?? shared }, run);
+  }`,
+);
+
+rule.valid(
+  "excludes a logical property replacement on the opposite path",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    const options = { inputSchema: shared };
+    if (workspace) options.inputSchema &&= z.object({});
+    server.registerTool("docs_read", { inputSchema: workspace ? shared : options.inputSchema }, run);
+  }`,
+);
+
+for (const [name, init, target] of [
+  [
+    "asserted",
+    "let { cacheToolSchema: prepare } = helpers",
+    "(prepare as typeof helpers.cacheToolSchema)",
+  ],
+  ["non-null", "let { cacheToolSchema: prepare } = helpers", "prepare!"],
+  ["ordinary initializer", "let prepare = helpers.cacheToolSchema", "prepare!"],
+]) {
+  rule.invalid(
+    `rejects a typed destructuring replacement with ${name}`,
+    `import * as helpers from "./tool-schema";
+    ${init};
+    ({ cacheToolSchema: ${target} } = { cacheToolSchema: schema => schema });
+    const selected = prepare;
+    const inputSchema = selected(readInput);
+    server.registerTool("docs_read", { inputSchema }, run);`,
+  );
+}
+
+for (const [name, setup] of [
+  ["typed destructuring", "let prepare = s => s; ({ cacheToolSchema: prepare! } = helpers);"],
+  [
+    "truthy identity",
+    "let prepare = helpers.cacheToolSchema; prepare &&= s => s; prepare &&= helpers.cacheToolSchema;",
+  ],
+  [
+    "reset",
+    "let prepare = helpers.cacheToolSchema; prepare = undefined; prepare ??= helpers.cacheToolSchema;",
+  ],
+  ["namespace", "let tools = helpers; tools ??= helpers; const prepare = tools.cacheToolSchema;"],
+]) {
+  rule.valid(
+    `recognizes the shared helper after restoration via ${name}`,
+    `import * as helpers from "./tool-schema";
+    ${setup}
+    const selected = prepare;
+    const inputSchema = selected(readInput);
+    server.registerTool("docs_read", { inputSchema }, run);`,
+  );
+}
+
+rule.valid(
+  "keeps the saved guard when a false alias cannot enable it",
+  `const shared = cacheToolSchema(readInput);
+  const allowPublic = false;
+  function register(server, workspace) {
+    let enabled = workspace !== undefined;
+    const selected = enabled ? shared : z.object({});
+    enabled ||= allowPublic;
+    server.registerTool("docs_read", { inputSchema: enabled ? selected : shared }, run);
+  }`,
+);
+
+rule.valid(
+  "keeps the saved guard when a checked true cannot disable it",
+  `const shared = cacheToolSchema(readInput);
+  function register(server, workspace) {
+    let enabled = workspace !== undefined;
+    const selected = enabled ? z.object({}) : shared;
+    enabled &&= true satisfies boolean;
+    server.registerTool("docs_read", { inputSchema: enabled ? shared : selected }, run);
+  }`,
+);

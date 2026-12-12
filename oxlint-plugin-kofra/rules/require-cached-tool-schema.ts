@@ -9,6 +9,13 @@ function propertyName(node: Extract<ESTree.Node, { type: "Property" | "MemberExp
   return Option.getOrUndefined(getPropertyName(key));
 }
 
+function assignmentTarget(node: ESTree.Node) {
+  let target = node;
+  while (target.parent && Option.getOrUndefined(unwrapExpression(target.parent)) === node)
+    target = target.parent;
+  return target;
+}
+
 function fromToolSchema(declaration: ESTree.ImportSpecifier | ESTree.ImportNamespaceSpecifier) {
   const parent = declaration.parent;
   return parent.type === "ImportDeclaration" && parent.source.value === "./tool-schema";
@@ -32,7 +39,6 @@ export default defineRule({
       test?: ESTree.Node;
       alternate?: boolean;
       property?: boolean;
-      logical?: ESTree.AssignmentExpression;
     };
 
     // Only completed writes can reach a read. The RHS still sees the previous value.
@@ -52,26 +58,24 @@ export default defineRule({
           propertyName(member) === field;
         let assignment: ESTree.Node | undefined = ref.writeExpr?.parent;
         if (property) {
-          let target: ESTree.Node = member;
-          while (target.parent && Option.getOrUndefined(unwrapExpression(target.parent)) === member)
-            target = target.parent;
+          const target = assignmentTarget(member);
           assignment = target.parent ?? undefined;
           if (assignment?.type !== "AssignmentExpression" || assignment.left !== target) continue;
         }
         if (assignment?.type !== "AssignmentExpression" || assignment.end > node.start) continue;
-        const value =
-          assignment.left.type === "ObjectPattern" ? ref.identifier.parent : assignment.right;
+        // A logical write is an expression inside its enclosing branch. Its left
+        // operand reads the binding before the write, just like a self-reference.
+        let value: ESTree.Node = assignment.right;
+        if (assignment.left.type === "ObjectPattern")
+          value = assignmentTarget(ref.identifier).parent ?? assignment;
+        else if (
+          assignment.operator === "&&=" ||
+          assignment.operator === "||=" ||
+          assignment.operator === "??="
+        )
+          value = assignment;
         const source = { value, property };
         const statement = assignment.parent;
-        if (assignment.operator !== "=") {
-          values.push({
-            ...source,
-            logical: assignment,
-            test: assignment.left,
-            alternate: assignment.operator !== "&&=",
-          });
-          continue;
-        }
         if (statement.type === "ExpressionStatement" && statement.parent === block) {
           values.push(source);
           return values;
@@ -109,37 +113,57 @@ export default defineRule({
       return value;
     }
 
-    function isNamespace(node: ESTree.Node) {
-      const receiver = resolve(node);
-      if (receiver.type !== "Identifier") return false;
-      const declaration = declarationOf(receiver);
-      return declaration?.type === "ImportNamespaceSpecifier" && fromToolSchema(declaration);
-    }
+    type Helper = "namespace" | "cache" | "otherTruthy" | "empty";
 
-    function isCache(callee: ESTree.Node): boolean {
-      const target = resolve(callee);
-      if (target.type === "MemberExpression")
-        return propertyName(target) === "cacheToolSchema" && isNamespace(target.object);
-      if (target.type === "Property" && target.parent.type === "ObjectPattern") {
-        if (propertyName(target) !== "cacheToolSchema") return false;
-        const parent = target.parent.parent;
-        if (parent.type === "AssignmentExpression") return isNamespace(parent.right);
-        return parent.type === "VariableDeclarator" && !!parent.init && isNamespace(parent.init);
+    function helperKind(node: ESTree.Node): Helper | undefined {
+      const target = resolve(node);
+      const latest = target.type === "Identifier" ? sources(target)[0] : undefined;
+      const write = latest?.value ?? target;
+      if (write.type === "AssignmentExpression") {
+        const previous = helperKind(write.left);
+        if (!previous) return;
+        const replace = write.operator === "&&=" ? previous !== "empty" : previous === "empty";
+        if (!replace) return previous;
+        const next = helperKind(write.right);
+        // A guarded replacement must preserve the helper on both paths.
+        return latest?.test && previous !== next ? undefined : next;
       }
-      if (target.type !== "Identifier") return false;
-      const definition = bindingOf(target)?.defs[0];
-      if (!definition) return target.name === "cacheToolSchema";
-      const declaration = definition.node;
-      if (declaration.type === "ImportSpecifier")
-        return (
-          fromToolSchema(declaration) &&
-          Option.getOrUndefined(getPropertyName(declaration.imported)) === "cacheToolSchema"
-        );
-      const write = sources(target)[0]?.logical;
-      if (!write || !isCache(write.left)) return false;
-      // A genuine helper is truthy. Only &&= can replace it.
-      if (write.operator === "&&=") return isCache(write.right);
-      return write.operator === "||=" || write.operator === "??=";
+      if (
+        target.type === "ArrowFunctionExpression" ||
+        target.type === "FunctionExpression" ||
+        target.type === "ObjectExpression"
+      )
+        return "otherTruthy";
+      if (target.type === "Literal" && target.value === null) return "empty";
+      if (target.type === "MemberExpression" || target.type === "Property") {
+        if (propertyName(target) !== "cacheToolSchema") return;
+        let receiver: ESTree.Node | null = null;
+        if (target.type === "MemberExpression") receiver = target.object;
+        else if (target.parent.type === "ObjectPattern") {
+          const parent = target.parent.parent;
+          if (parent.type === "AssignmentExpression") receiver = parent.right;
+          if (parent.type === "VariableDeclarator") receiver = parent.init;
+        }
+        if (receiver && helperKind(receiver) === "namespace") return "cache";
+        return;
+      }
+      if (target.type !== "Identifier") return;
+      const declaration = declarationOf(target);
+      if (!declaration) {
+        if (target.name === "undefined") return "empty";
+        if (target.name === "cacheToolSchema") return "cache";
+        return;
+      }
+      if (declaration.type === "ImportNamespaceSpecifier" && fromToolSchema(declaration))
+        return "namespace";
+      if (
+        declaration.type === "ImportSpecifier" &&
+        fromToolSchema(declaration) &&
+        Option.getOrUndefined(getPropertyName(declaration.imported)) === "cacheToolSchema"
+      )
+        return "cache";
+      if (declaration.type === "FunctionDeclaration") return "otherTruthy";
+      if (declaration.type === "VariableDeclarator" && !declaration.init && !latest) return "empty";
     }
 
     function definednessTest(subject: ESTree.Node) {
@@ -195,10 +219,10 @@ export default defineRule({
       const known = guards.get(key);
       if (known !== undefined) return known === value ? guards : undefined;
       const facts = new Map(guards).set(key, value);
-      const write = subject.type === "Identifier" && sources(subject)[0]?.logical;
-      if (!write) return facts;
+      const write = subject.type === "Identifier" ? sources(subject)[0]?.value : subject;
+      if (write?.type !== "AssignmentExpression") return facts;
       // Keep the new binding's fact even when it also constrains the earlier value.
-      const rhs = write.right;
+      const rhs = resolve(write.right);
       if (write.operator === "&&=" && (value || (rhs.type === "Literal" && rhs.value === true)))
         return assume(facts, write.left, value);
       if (write.operator === "||=" && (!value || (rhs.type === "Literal" && rhs.value === false)))
@@ -228,12 +252,16 @@ export default defineRule({
       key: string,
       part: "options" | "schema" | { property: string },
       guards: Guards = new Map(),
+      onPresent?: (path: Guards) => void,
     ): Guards | undefined {
       const value = Option.getOrUndefined(unwrapExpression(node));
       if (!value || visiting.has(value)) return guards;
       const field = typeof part === "object" ? part.property : part === "options" ? key : undefined;
+      function visit(child: ESTree.Node, path: Guards, selection = part) {
+        return check(child, key, selection, path, onPresent);
+      }
       function checkProperty(property: ESTree.Node, selected: Guards) {
-        const missing = check(property, key, "schema", selected);
+        const missing = visit(property, selected, "schema");
         return part === "options" ? undefined : missing;
       }
       visiting.add(value);
@@ -242,60 +270,74 @@ export default defineRule({
         let pending: Guards | undefined = guards;
         let missing: Guards | undefined;
         for (const source of sources(value, field)) {
-          const write = source.logical;
-          if (
-            (source.property || part === "schema") &&
-            (write?.operator === "||=" || write?.operator === "??=")
-          ) {
-            const fallback = check(write.left, key, "schema", pending);
-            if (fallback) missing = join(missing, checkProperty(write.right, fallback));
-            pending = undefined;
-            break;
-          }
           const selected = source.test ? assume(pending, source.test, !source.alternate) : pending;
           if (selected) {
             const result = source.property
               ? checkProperty(source.value, selected)
-              : check(source.value, key, part, selected);
+              : visit(source.value, selected);
             missing = join(missing, result);
           }
           pending = source.test ? assume(pending, source.test, !!source.alternate) : undefined;
           if (!pending) break;
         }
+        if (
+          pending &&
+          onPresent &&
+          value.name !== "undefined" &&
+          declarationOf(value)?.type !== "VariableDeclarator"
+        )
+          onPresent(pending);
         remaining = join(missing, pending);
       } else if (value.type === "MemberExpression") {
         const property = propertyName(value);
-        if (property && part === "schema")
-          remaining = check(value.object, key, { property }, guards);
+        if (property && part === "schema") remaining = visit(value.object, guards, { property });
+      } else if (
+        part === "schema" &&
+        value.type === "AssignmentExpression" &&
+        value.operator === "&&="
+      ) {
+        // The old schema only decides whether the replacement runs. It cannot reach registration.
+        let present: Guards | undefined;
+        const absent = check(value.left, key, "schema", guards, (path) => {
+          present = join(present, path);
+        });
+        remaining = join(absent, present && visit(value.right, present));
       } else if (
         value.type === "ConditionalExpression" ||
-        (value.type === "LogicalExpression" && value.operator === "&&")
+        (value.type === "LogicalExpression" && value.operator === "&&") ||
+        (value.type === "AssignmentExpression" && value.operator === "&&=")
       ) {
         const conditional = value.type === "ConditionalExpression";
         const test = conditional ? value.test : value.left;
         const yes = assume(guards, test, true);
         const no = assume(guards, test, false);
-        const onTrue = yes && check(conditional ? value.consequent : value.right, key, part, yes);
-        const onFalse = conditional && no ? check(value.alternate, key, part, no) : no;
+        const onTrue = yes && visit(conditional ? value.consequent : value.right, yes);
+        const onFalse = conditional && no ? visit(value.alternate, no) : no;
         remaining = join(onTrue, onFalse);
       } else if (field !== undefined && value.type === "ObjectExpression") {
         for (const property of value.properties.toReversed()) {
           if (property.type === "SpreadElement") {
-            remaining = check(property.argument, key, part, remaining);
+            remaining = visit(property.argument, remaining);
             if (!remaining) break;
           } else if (propertyName(property) === field) {
             remaining = checkProperty(property.value, remaining);
             break;
           }
         }
-      } else if (part === "schema" && value.type === "LogicalExpression") {
-        const fallback = check(value.left, key, "schema", guards);
+      } else if (
+        part === "schema" &&
+        (value.type === "LogicalExpression" ||
+          (value.type === "AssignmentExpression" &&
+            (value.operator === "||=" || value.operator === "??=")))
+      ) {
+        const fallback = visit(value.left, guards);
         const right = fallback && assume(fallback, value.left, false);
-        remaining = right && check(value.right, key, "schema", right);
+        remaining = right && visit(value.right, right);
       } else if (part === "schema" && value.type === "CallExpression") {
-        const cache = isCache(value.callee);
-        if (cache) remaining = undefined;
-        if (
+        const cache = helperKind(value.callee) === "cache";
+        if (cache || onPresent) remaining = undefined;
+        if (onPresent) onPresent(guards);
+        else if (
           (!cache || sourceCode.getScope(value).variableScope.block.type !== "Program") &&
           !reported.has(value)
         ) {
