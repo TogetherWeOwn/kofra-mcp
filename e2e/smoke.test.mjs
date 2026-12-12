@@ -3,6 +3,7 @@ import { createServer } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import content from '../generated/content.json' with { type: 'json' };
 
 const ROOT = new URL('..', import.meta.url);
 const WRANGLER = new URL('node_modules/.bin/wrangler', ROOT);
@@ -187,16 +188,29 @@ describe('HTTP surface over wrangler dev', () => {
 	});
 
 	it('serves discovery files that name this origin', async () => {
-		const mcp = await fetch(`${base}/.well-known/mcp.json`);
+		const mcp = await fetch(`${base}/.well-known/mcp.json`, { redirect: 'error' });
 		assert.equal(mcp.status, 200);
 		assertNoindex(mcp, 'mcp.json');
 		const doc = await mcp.json();
-		assert.equal(doc.servers[0].url, `${base}/docs`);
+		assert.deepEqual(
+			doc.servers.map((server) => server.url),
+			[`${base}/docs`, `${base}/mcp`]
+		);
 
-		const llms = await fetch(`${base}/llms.txt`);
+		const llms = await fetch(`${base}/llms.txt`, { redirect: 'error' });
 		assert.equal(llms.status, 200);
 		assertNoindex(llms, 'llms.txt');
-		assert.ok((await llms.text()).includes(`${base}/docs/`));
+		const links = [...(await llms.text()).matchAll(/\]\(([^)]+\.md)\)/g)].map(([, url]) => url);
+		const pages = content.pages.map(({ slug }) => `${base}/docs/${slug}.md`);
+		assert.deepEqual(links.toSorted(), pages.toSorted(), 'Expected all local documentation links');
+		await Promise.all(
+			pages.map(async (url) => {
+				const page = await fetch(url, { redirect: 'error' });
+				assert.equal(page.status, 200, url);
+				assertNoindex(page, url);
+				await page.arrayBuffer();
+			})
+		);
 	});
 
 	it('sends noindex on /docs, pages and errors', async () => {

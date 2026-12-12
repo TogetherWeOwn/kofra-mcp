@@ -21,10 +21,51 @@ rule.invalid(
 );
 
 rule.invalid(
+  "checks both branches of a per-server schema choice",
+  `function register(server, workspace) {
+    const inputSchema = workspace ? cacheToolSchema(strict) : cacheToolSchema(publicInput);
+    server.registerTool("docs_read", { inputSchema }, run);
+  }`,
+  (output) => assert.equal(output.match(/require-cached-tool-schema/g)?.length, 2),
+);
+
+rule.invalid(
+  "checks a conditional spread and the default still used on one branch",
+  `const defaults = { inputSchema: z.object({}) };
+  function register(server, workspace) {
+    server.registerTool("docs_read", {
+      ...defaults,
+      ...(workspace ? {} : { inputSchema: cacheToolSchema(publicInput) }),
+    }, run);
+  }`,
+  (output) => assert.equal(output.match(/require-cached-tool-schema/g)?.length, 2),
+);
+
+rule.invalid(
   "rejects an uncached docs output in shared options",
   `const readOutput = z.object({});
   const schemas = { outputSchema: readOutput };
   server.registerTool("docs_read", { ...schemas }, run);`,
+);
+
+rule.valid(
+  "allows a namespace import and a choice between shared caches",
+  `import * as schemas from "./tool-schema";
+  const strict = schemas.cacheToolSchema(strictInput);
+  const shared = schemas.cacheToolSchema(publicInput);
+  const outputSchema = schemas.cacheToolSchema(readOutput);
+  function register(server, workspace) {
+    server.registerTool("docs_read", { inputSchema: workspace ? strict : shared, outputSchema }, run);
+  }`,
+);
+
+rule.valid(
+  "checks only the final schema after spreads",
+  `const inputSchema = cacheToolSchema(readInput);
+  const defaults = { inputSchema: z.object({}) };
+  const shared = { inputSchema };
+  server.registerTool("docs_read", { ...defaults, inputSchema }, run);
+  server.registerTool("docs_search", { ...defaults, ...shared }, run);`,
 );
 
 rule.valid(

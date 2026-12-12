@@ -28,7 +28,7 @@ async function* invoke(id: Caller, { era, tool, outcome }: Input) {
   const sent = Promise.withResolvers<Request>();
   const reply = Promise.withResolvers<Response>();
   const send = vi.fn((request: Request) => {
-    sent.resolve(request);
+    sent.resolve(request.clone());
     return reply.promise;
   });
   const open = async () => {
@@ -63,6 +63,7 @@ async function* invoke(id: Caller, { era, tool, outcome }: Input) {
   const first = await Promise.race([opening.promise, result]);
   if (!confirm) {
     expect(first?.isError, `${id} must refuse before open`).toBe(true);
+    expect(first?.structuredContent).toBeUndefined();
     return;
   }
   expect(first, `${id} must reach open`).toBeUndefined();
@@ -101,10 +102,15 @@ async function* invoke(id: Caller, { era, tool, outcome }: Input) {
   const [part] = answer.content;
   if (part?.type !== "text") throw new Error(`${id} expected a text result`);
   if (denied) {
+    expect(answer.structuredContent).toBeUndefined();
     expect(part.text).toMatch(/^insufficient_scope:/);
     expect(part.text.match(/req_[a-z0-9]+/g)).toEqual([request_id]);
   } else {
     expect(JSON.parse(part.text), `${id} received the wrong result`).toEqual(success);
+    if (answer.structuredContent !== undefined)
+      expect(answer.structuredContent, `${id} received the wrong structured result`).toEqual(
+        success,
+      );
   }
 }
 

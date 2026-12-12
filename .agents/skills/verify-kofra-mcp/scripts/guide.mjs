@@ -55,7 +55,11 @@ async function verify(entry, markdown) {
     assert.equal(doc.uri, hit.uri);
     assert.equal(doc.truncated, false);
     assert.ok(doc.text === markdown, `${entry} docs_read structuredContent differs from GET`);
-    assert.ok(read.content[0]?.text === markdown, `${entry} docs_read text differs from GET`);
+    const parts = read.content.map((part) => {
+      assert.equal(part.type, "text");
+      return part.text;
+    });
+    assert.ok(parts.join("") === markdown, `${entry} docs_read text differs from GET`);
     console.log(entry, "docs_read", hit.uri, doc.mimeType, sha256(doc.text));
   } finally {
     await client.close();
