@@ -67,17 +67,40 @@ export default defineRule({
     };
     const declarationOf = (node: ESTree.Node) => bindingOf(node)?.defs[0]?.node;
 
-    function objectParameter(node: ESTree.Node) {
-      if (node.type !== "Identifier") return false;
+    function parameterType(node: ESTree.Node) {
+      if (node.type !== "Identifier") return;
       const definition = bindingOf(node)?.defs[0];
-      if (definition?.type !== "Parameter" || definition.name.type !== "Identifier") return false;
-      const annotation = definition.name.typeAnnotation?.typeAnnotation;
+      if (definition?.type === "Parameter" && definition.name.type === "Identifier")
+        return definition.name.typeAnnotation?.typeAnnotation;
+    }
+
+    function objectParameter(node: ESTree.Node) {
+      const annotation = parameterType(node);
       return (
         annotation?.type === "TSObjectKeyword" ||
         (annotation?.type === "TSTypeLiteral" &&
           annotation.members.some(
             (member) => member.type === "TSPropertySignature" && !member.optional,
           ))
+      );
+    }
+
+    function stringReceiver(node: ESTree.Node) {
+      if (node.type === "Literal") return typeof node.value === "string";
+      if (node.type !== "MemberExpression") return parameterType(node)?.type === "TSStringKeyword";
+      const type = parameterType(resolve(node.object));
+      const name = propertyName(node);
+      return (
+        !!name &&
+        type?.type === "TSTypeLiteral" &&
+        type.members.some(
+          (member) =>
+            member.type === "TSPropertySignature" &&
+            !member.optional &&
+            !member.computed &&
+            Option.getOrUndefined(getPropertyName(member.key)) === name &&
+            member.typeAnnotation?.typeAnnotation.type === "TSStringKeyword",
+        )
       );
     }
 
@@ -89,9 +112,18 @@ export default defineRule({
       property?: boolean;
     };
 
-    type Helper = "namespace" | "cache" | "boolean" | "otherTruthy" | "empty" | "unknown";
+    type Helper =
+      | "namespace"
+      | "cache"
+      | "boolean"
+      | "predicate"
+      | "otherTruthy"
+      | "null"
+      | "undefined"
+      | "unknown";
 
-    const empty = new Set<Helper>(["empty"]);
+    const undefinedHelper = new Set<Helper>(["undefined"]);
+    const nullish = new Set<Helper>(["undefined", "null"]);
     const unknown = new Set<Helper>(["unknown"]);
 
     function helperResult(
@@ -104,7 +136,7 @@ export default defineRule({
       const previous = helperKind(expression.left, guards);
       if (previous.has("unknown")) return;
       const retained =
-        operator === "&&=" ? previous.intersection(empty) : previous.difference(empty);
+        operator === "&&=" ? previous.intersection(nullish) : previous.difference(nullish);
       const assigned =
         retained.size === previous.size ? false : retained.size === 0 ? true : undefined;
       return { assigned, retained };
@@ -236,7 +268,7 @@ export default defineRule({
       ) {
         const yes = assume(guards, target.left, true);
         const kinds = yes ? helperKind(target.right, yes) : new Set<Helper>();
-        return assume(guards, target.left, false) ? kinds.union(empty) : kinds;
+        return assume(guards, target.left, false) ? kinds.union(undefinedHelper) : kinds;
       }
       if (target.type === "AssignmentExpression" || target.type === "LogicalExpression") {
         const result = helperResult(target, guards);
@@ -251,12 +283,20 @@ export default defineRule({
         target.type === "ObjectExpression"
       )
         return new Set(["otherTruthy"]);
-      if (target.type === "Literal" && target.value === null) return empty;
+      if (target.type === "Literal" && target.value === null) return new Set(["null"]);
       if (target.type === "MemberExpression" || target.type === "Property") {
         const name = propertyName(target);
         const receiver = receiverOf(target);
         if (!name || !receiver) return unknown;
         const object = resolve(receiver);
+        if (
+          (name === "is" &&
+            object.type === "Identifier" &&
+            object.name === "Object" &&
+            !declarationOf(object)) ||
+          (name === "startsWith" && stringReceiver(object))
+        )
+          return new Set(["predicate"]);
         if (
           name === "Boolean" &&
           object.type === "Identifier" &&
@@ -277,12 +317,11 @@ export default defineRule({
               break;
             }
           }
-          if (
-            target.value.type === "AssignmentPattern" &&
-            (!member || isUndefined(resolve(member)))
-          )
-            return helperKind(target.value.right, guards);
-          return member ? helperKind(member, guards) : empty;
+          const kinds = member ? helperKind(member, guards) : undefinedHelper;
+          // Destructuring replaces only the undefined paths, including guarded writes.
+          if (target.value.type === "AssignmentPattern" && kinds.has("undefined"))
+            return kinds.difference(undefinedHelper).union(helperKind(target.value.right, guards));
+          return kinds;
         }
         if (name === "cacheToolSchema" && onlyHelper(receiver, guards, "namespace"))
           return new Set(["cache"]);
@@ -291,7 +330,7 @@ export default defineRule({
       if (target.type !== "Identifier") return unknown;
       const declaration = declarationOf(target);
       if (!declaration) {
-        if (target.name === "undefined") return empty;
+        if (target.name === "undefined") return undefinedHelper;
         if (target.name === "Boolean") return new Set(["boolean"]);
         if (target.name === "cacheToolSchema") return new Set(["cache"]);
         return unknown;
@@ -312,7 +351,7 @@ export default defineRule({
           if (value === target) kinds.add("unknown");
           else for (const kind of helperKind(value, path)) kinds.add(kind);
         });
-        if (pending) kinds.add("empty");
+        if (pending) kinds.add("undefined");
         return kinds;
       }
       return unknown;
@@ -375,9 +414,10 @@ export default defineRule({
       let value = truthy !== inverted;
       const comparison = definednessTest(subject);
       if (comparison?.operator === "===") value = !value;
-      const test = comparison?.left ?? subject;
-      // A destructured schema is captured at the write, even if the receiver changes later.
-      const capture = comparison === subject ? resolve(test) : subject;
+      const operand = comparison?.left ?? subject;
+      const capture = comparison === subject ? resolve(operand) : subject;
+      // An optional object alias is defined exactly when its captured parameter was truthy.
+      const test = comparison && objectParameter(capture) ? capture : operand;
       // A saved expression has one result. Distinct calls must not share a fact by spelling.
       let key = "expression" + subject.start;
       const captured = captureKey(capture, !!comparison);
@@ -390,7 +430,7 @@ export default defineRule({
         const writes = binding.references.filter((ref) => ref.isWrite() && !ref.init);
         if (writes.some((ref) => ref.from.variableScope !== binding.scope.variableScope))
           return guards;
-        const position = comparison ? subject.start : test.start;
+        const position = comparison && comparison !== subject ? subject.start : test.start;
         const version =
           writes.findLast((ref) => ref.writeExpr && ref.writeExpr.end <= position)?.identifier ??
           definition.name;
@@ -632,10 +672,14 @@ export default defineRule({
               : read(receiver, guards, part, property);
         }
       } else if (
+        // Predicates produce a defined Boolean even under a schema-named key.
         typeof part === "function" &&
         (value.type === "BinaryExpression" ||
           (value.type === "UnaryExpression" && value.operator === "!") ||
-          booleanOperand(value, guards))
+          booleanOperand(value, guards) ||
+          (value.type === "CallExpression" &&
+            !value.optional &&
+            onlyHelper(value.callee, guards, "predicate")))
       ) {
         const { yes, no } = branches(value, undefined);
         if (yes) part("truthy", yes);

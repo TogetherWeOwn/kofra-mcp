@@ -1119,6 +1119,9 @@ for (const alias of [
   "let convert = Boolean; if (workspace) convert = globalThis.Boolean;",
   "let convert = workspace && Boolean; convert ??= globalThis.Boolean;",
   "const { convert } = { convert: Boolean } as const;",
+  "const { convert = Boolean } = { convert: workspace ? Boolean : undefined };",
+  "const { convert = Boolean } = { convert: workspace && Boolean };",
+  "let value; if (workspace) value = Boolean; const { convert = Boolean } = { convert: value };",
   "const { convert = Boolean } = { convert: undefined };",
   "const { convert } = { convert: Boolean };",
 ]) {
@@ -1153,6 +1156,7 @@ for (const [fallback, expectCache] of [
 }
 
 for (const [setup, flag, expectCache] of [
+  ["const saved = workspace;", "saved", rule.valid],
   ["", "workspace", rule.valid],
   ["const { enabled } = { enabled: workspace };", "enabled", rule.valid],
   ["const enabled = (workspace && true) ?? false;", "enabled", rule.invalid],
@@ -1242,3 +1246,76 @@ for (const side of ["left", "right"]) {
     );
   }
 }
+
+for (const setup of [
+  capturedCall,
+  "const enabled = Object.is(workspace, undefined);",
+  conditionalCall,
+]) {
+  const chosen = `${setup} ${raw} let selected = enabled && shared;`;
+  rule.valid(
+    `skips the nullish fallback for a Boolean result after ${setup}`,
+    registration(`${chosen} selected ??= raw;`, "...selected", optionalWorkspace),
+  );
+  rule.invalid(
+    `uses the falsy fallback for a Boolean result after ${setup}`,
+    registration(`${chosen} selected ||= raw;`, "...selected", optionalWorkspace),
+    (output) => assert.include(output, "Define inputSchema"),
+  );
+}
+
+for (const field of ["inputSchema", "outputSchema", "ready"]) {
+  rule.invalid(
+    `keeps both outcomes of a Boolean flag named ${field}`,
+    registration(
+      `const { ${field}: enabled } = { ${field}: Object.is(workspace, undefined) };`,
+      `inputSchema: ${selectedInput} ?? readInput`,
+      optionalWorkspace,
+    ),
+    (output) => assert.include(output, "Define inputSchema"),
+  );
+}
+
+const bothRaw =
+  "const readOutput = z.object({}); const both = { inputSchema: readInput, outputSchema: readOutput };";
+const compareWorkspace = "Object.is(workspace, undefined)";
+rule.valid(
+  "skips both nullish schema fallbacks after a direct Boolean call",
+  registration(
+    `${bothRaw} const selected = (${compareWorkspace} && shared) ?? both;`,
+    "...selected",
+    optionalWorkspace,
+  ),
+);
+
+for (const [setup, test, operator] of [
+  ["", compareWorkspace, "||"],
+  ["", `workspace ? ${compareWorkspace} : undefined`, "??"],
+  ["const Object = { is: () => undefined };", "Object.is()", "??"],
+  ["const custom = { startsWith: () => undefined };", 'custom.startsWith("x")', "??"],
+] as const) {
+  rule.invalid(
+    `keeps both reachable schema fallbacks for ${test} with ${operator}`,
+    registration(
+      `${setup} ${bothRaw} const selected = (${test} && shared) ${operator} both;`,
+      "...selected",
+      optionalWorkspace,
+    ),
+    (output) => {
+      assert.include(output, "Define inputSchema");
+      assert.include(output, "Define outputSchema");
+    },
+  );
+}
+
+rule.invalid(
+  "distinguishes a saved workspace from a later write to its source",
+  registration(
+    `const saved = workspace;
+     let active = saved ? shared.inputSchema : readInput;
+     workspace ??= { origin: "" };
+     if (workspace === undefined) active = shared.inputSchema;`,
+    "inputSchema: active",
+    optionalWorkspace,
+  ),
+);
