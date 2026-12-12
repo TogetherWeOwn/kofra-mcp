@@ -903,10 +903,10 @@ rule.valid(
   server.registerTool("docs_read", { inputSchema: selected(readInput) }, run);`,
 );
 
-function registration(setup: string, fields: string) {
+function registration(setup: string, fields: string, parameter = "workspace") {
   return `const readInput = z.object({});
   const shared = { inputSchema: cacheToolSchema(readInput), outputSchema: cacheToolSchema(readOutput) };
-  function register(server, workspace) {
+  function register(server, ${parameter}) {
     ${setup}
     server.registerTool("docs_read", { ...shared, ${fields} }, run);
   }`;
@@ -1034,3 +1034,118 @@ rule.valid(
     "...raw, ...selected",
   ),
 );
+
+const optionalWorkspace = "workspace?: { origin: string }";
+const optionalPatch = "workspace ? { ...shared } : {}";
+const undefinedPatch = "{ inputSchema: workspace && shared.inputSchema }";
+const replace = "patch.inputSchema &&= shared.inputSchema;";
+
+for (const [initial, write, useRaw, valid] of [
+  [optionalPatch, replace, true, false],
+  [optionalPatch, replace, false, true],
+  [undefinedPatch, replace, true, true],
+  [undefinedPatch, replace, false, false],
+  [optionalPatch, "patch.inputSchema ??= shared.inputSchema;", true, true],
+  [optionalPatch, "if (workspace) " + replace, true, false],
+  ["{}", replace, true, false],
+  ["{}", replace, false, true],
+] as const) {
+  const expectCache = valid ? rule.valid : rule.invalid;
+  const earlier = useRaw ? "readInput" : "shared.inputSchema";
+  const fallback = useRaw ? "shared.inputSchema" : "readInput";
+  expectCache(
+    `checks a spread over ${earlier} after const patch = ${initial}; ${write}`,
+    registration(
+      `const patch = ${initial}; ${write}
+       const { inputSchema: active = ${fallback} } = { inputSchema: ${earlier}, ...patch };`,
+      "inputSchema: active",
+      optionalWorkspace,
+    ),
+  );
+}
+
+rule.valid(
+  "ignores an unused assignment default when the member write skips an absent key",
+  registration(
+    `const patch = ${optionalPatch}; ${replace}
+     let active;
+     ({ inputSchema: active = readInput } = { ...shared, ...patch });`,
+    "inputSchema: active",
+    optionalWorkspace,
+  ),
+);
+
+rule.invalid(
+  "keeps the previous member when an absent key skips the write",
+  registration(
+    `const patch = ${optionalPatch}; ${replace}
+     const merged = { inputSchema: readInput, ...patch };`,
+    "inputSchema: merged.inputSchema ?? shared.inputSchema",
+    optionalWorkspace,
+  ),
+);
+
+for (const [expression, valid] of [
+  ["workspace && true", true],
+  ["workspace ? true : undefined", true],
+  ["workspace && false", false],
+  ["workspace ? false : undefined", false],
+  ["!!workspace && true", false],
+] as const) {
+  const expectCache = valid ? rule.valid : rule.invalid;
+  const flag = `const { enabled } = { enabled: ${expression} };`;
+  expectCache(
+    `checks an undefined guard after ${expression}`,
+    registration(
+      `${flag} let active = enabled ? shared.inputSchema : readInput;
+       if (enabled === undefined) active = shared.inputSchema;`,
+      "inputSchema: active",
+      optionalWorkspace,
+    ),
+  );
+  expectCache(
+    `checks a truthy guard after ${expression}`,
+    registration(
+      `${flag} let active = enabled !== undefined ? readInput : shared.inputSchema;
+       if (enabled) active = shared.inputSchema;`,
+      "inputSchema: active",
+      optionalWorkspace,
+    ),
+  );
+}
+
+for (const alias of [
+  "let convert; convert = globalThis.Boolean;",
+  "let convert = Boolean; if (workspace) convert = globalThis.Boolean;",
+  "let convert = workspace && Boolean; convert ??= globalThis.Boolean;",
+  "const { convert } = { convert: Boolean };",
+]) {
+  const setup = `${alias} let selected = convert(workspace) && shared;`;
+  rule.invalid(
+    `preserves the output fallback after ${alias}`,
+    registration(`${setup} selected ||= ${localOutput};`, "...selected", optionalWorkspace),
+    (output) => assert.include(output, "Define outputSchema"),
+  );
+  rule.valid(
+    `skips the nullish fallback after ${alias}`,
+    registration(`${setup} selected ??= ${localOutput};`, "...selected", optionalWorkspace),
+  );
+}
+
+const savedConditions = Array.from(
+  { length: 9 },
+  (_, index) => `const flag${index + 1} = flag${index} && !!workspace[${index + 1}];`,
+).join("\n");
+for (const [fallback, expectCache] of [
+  ["shared", rule.valid],
+  [localOutput, rule.invalid],
+] as const) {
+  expectCache(
+    `checks the fallback after nine saved conditions with ${fallback}`,
+    registration(
+      `const flag0 = !!workspace[0]; ${savedConditions}
+       let selected = flag9 && shared; if (!selected) selected ||= ${fallback};`,
+      "...selected",
+    ),
+  );
+}

@@ -46,6 +46,15 @@ function fromToolSchema(declaration: ESTree.ImportSpecifier | ESTree.ImportNames
   return parent.type === "ImportDeclaration" && parent.source.value === "./tool-schema";
 }
 
+function captureKey(value: ESTree.Node, defined: boolean) {
+  if (
+    value.type === "Property" ||
+    value.type === "LogicalExpression" ||
+    value.type === "ConditionalExpression"
+  )
+    return (defined ? "defined" : "truthy") + value.start + ":" + value.end;
+}
+
 export default defineRule({
   meta: {
     type: "problem",
@@ -58,6 +67,20 @@ export default defineRule({
     };
     const declarationOf = (node: ESTree.Node) => bindingOf(node)?.defs[0]?.node;
 
+    function objectParameter(node: ESTree.Node) {
+      if (node.type !== "Identifier") return false;
+      const definition = bindingOf(node)?.defs[0];
+      if (definition?.type !== "Parameter" || definition.name.type !== "Identifier") return false;
+      const annotation = definition.name.typeAnnotation?.typeAnnotation;
+      return (
+        annotation?.type === "TSObjectKeyword" ||
+        (annotation?.type === "TSTypeLiteral" &&
+          annotation.members.some(
+            (member) => member.type === "TSPropertySignature" && !member.optional,
+          ))
+      );
+    }
+
     type Guards = ReadonlyMap<string, boolean>;
     type Source = {
       value: ESTree.Node;
@@ -66,7 +89,7 @@ export default defineRule({
       property?: boolean;
     };
 
-    type Helper = "namespace" | "cache" | "otherTruthy" | "empty" | "unknown";
+    type Helper = "namespace" | "cache" | "boolean" | "otherTruthy" | "empty" | "unknown";
 
     const empty = new Set<Helper>(["empty"]);
     const unknown = new Set<Helper>(["unknown"]);
@@ -202,6 +225,15 @@ export default defineRule({
         const choices = yes ? helperKind(target.consequent, yes) : new Set<Helper>();
         return no ? choices.union(helperKind(target.alternate, no)) : choices;
       }
+      if (
+        target.type === "LogicalExpression" &&
+        target.operator === "&&" &&
+        objectParameter(resolve(target.left))
+      ) {
+        const yes = assume(guards, target.left, true);
+        const kinds = yes ? helperKind(target.right, yes) : new Set<Helper>();
+        return assume(guards, target.left, false) ? kinds.union(empty) : kinds;
+      }
       if (target.type === "AssignmentExpression" || target.type === "LogicalExpression") {
         const result = helperResult(target, guards);
         if (!result) return unknown;
@@ -217,15 +249,36 @@ export default defineRule({
         return new Set(["otherTruthy"]);
       if (target.type === "Literal" && target.value === null) return empty;
       if (target.type === "MemberExpression" || target.type === "Property") {
-        if (propertyName(target) !== "cacheToolSchema") return unknown;
+        const name = propertyName(target);
         const receiver = receiverOf(target);
-        if (receiver && onlyHelper(receiver, guards, "namespace")) return new Set(["cache"]);
+        if (!name || !receiver) return unknown;
+        const object = resolve(receiver);
+        if (
+          name === "Boolean" &&
+          object.type === "Identifier" &&
+          object.name === "globalThis" &&
+          !declarationOf(object)
+        )
+          return new Set(["boolean"]);
+        if (
+          target.type === "Property" &&
+          object.type === "ObjectExpression" &&
+          receiver === object
+        ) {
+          for (const property of object.properties.toReversed()) {
+            if (property.type === "SpreadElement" || !propertyName(property)) return unknown;
+            if (propertyName(property) === name) return helperKind(property.value, guards);
+          }
+        }
+        if (name === "cacheToolSchema" && onlyHelper(receiver, guards, "namespace"))
+          return new Set(["cache"]);
         return unknown;
       }
       if (target.type !== "Identifier") return unknown;
       const declaration = declarationOf(target);
       if (!declaration) {
         if (target.name === "undefined") return empty;
+        if (target.name === "Boolean") return new Set(["boolean"]);
         if (target.name === "cacheToolSchema") return new Set(["cache"]);
         return unknown;
       }
@@ -256,21 +309,12 @@ export default defineRule({
       return kinds.size === 1 && kinds.has(expected);
     }
 
-    function booleanOperand(node: ESTree.Node) {
-      if (node.type !== "CallExpression" || node.arguments.length !== 1) return;
-      const callee = resolve(node.callee);
-      if (callee.type === "Identifier") {
-        if (callee.name === "Boolean" && !declarationOf(callee)) return node.arguments[0];
-        return;
-      }
+    function booleanOperand(node: ESTree.Node, guards: Guards) {
       if (
-        (callee.type !== "MemberExpression" && callee.type !== "Property") ||
-        propertyName(callee) !== "Boolean"
+        node.type === "CallExpression" &&
+        node.arguments.length === 1 &&
+        onlyHelper(node.callee, guards, "boolean")
       )
-        return;
-      const receiver = receiverOf(callee);
-      const global = receiver && resolve(receiver);
-      if (global?.type === "Identifier" && global.name === "globalThis" && !declarationOf(global))
         return node.arguments[0];
     }
 
@@ -295,21 +339,28 @@ export default defineRule({
         return test;
     }
 
-    function assume(guards: Guards, node: ESTree.Node, truthy: boolean): Guards | undefined {
-      let subject = resolve(node);
+    function truthTest(guards: Guards, node: ESTree.Node) {
+      const initial = resolve(node);
+      let subject = initial;
       const seen = new Set<ESTree.Node>();
-      let value = truthy;
+      let inverted = false;
       while (!seen.has(subject)) {
         seen.add(subject);
         if (subject.type === "UnaryExpression" && subject.operator === "!") {
-          value = !value;
+          inverted = !inverted;
           subject = resolve(subject.argument);
         } else {
-          const operand = booleanOperand(subject);
+          const operand = booleanOperand(subject, guards);
           if (!operand) break;
           subject = resolve(operand);
         }
       }
+      return { subject, inverted, coerced: subject !== initial };
+    }
+
+    function assume(guards: Guards, node: ESTree.Node, truthy: boolean): Guards | undefined {
+      const { subject, inverted } = truthTest(guards, node);
+      let value = truthy !== inverted;
       const comparison = definednessTest(subject);
       if (comparison?.operator === "===") value = !value;
       const test = comparison?.left ?? subject;
@@ -317,11 +368,8 @@ export default defineRule({
       const capture = comparison === subject ? resolve(test) : subject;
       // A saved expression has one result. Distinct calls must not share a fact by spelling.
       let key = "expression" + subject.start;
-      const captured =
-        capture.type === "Property" ||
-        capture.type === "LogicalExpression" ||
-        capture.type === "ConditionalExpression";
-      if (captured) key = (comparison ? "defined" : "truthy") + capture.start;
+      const captured = captureKey(capture, !!comparison);
+      if (captured) key = captured;
       else if (test.type === "Identifier") {
         const binding = bindingOf(test);
         const definition = binding?.defs[0];
@@ -391,10 +439,12 @@ export default defineRule({
     const visiting = new Set<ESTree.Node>();
 
     type SchemaKey = "inputSchema" | "outputSchema";
+    type Outcome = "truthy" | "falsy" | "null";
+    type Probe = (kind: Outcome, path: Guards) => void;
     type Selection =
       | "options"
       | "schema"
-      | ((kind: "truthy" | "falsy" | "null", path: Guards) => void)
+      | Probe
       | { property: string; next: Selection; missing: Guards | undefined };
 
     // Return the paths that still need a schema. A fallback or earlier spread only applies there.
@@ -422,6 +472,28 @@ export default defineRule({
           part.missing = join(part.missing, visit(property, selected, part.next));
         } else visit(property, selected, "schema");
         return undefined;
+      }
+      function checkWrite(write: ESTree.Node, selected: Guards) {
+        if (!field || write.type !== "AssignmentExpression" || write.operator !== "&&=")
+          return checkProperty(write, selected);
+        const left = Option.getOrUndefined(unwrapExpression(write.left));
+        if (left?.type !== "MemberExpression") return checkProperty(write, selected);
+        // A skipped &&= keeps an absent key absent. Only an own undefined
+        // masks an earlier spread and activates a destructuring default.
+        let assigned: Guards | undefined;
+        const prior: Selection = {
+          property: field,
+          missing: undefined,
+          next(kind, path) {
+            if (kind === "truthy") assigned = join(assigned, path);
+            else if (typeof part === "object" && typeof part.next === "function")
+              part.next(kind, path);
+          },
+        };
+        const absent = visit(left.object, selected, prior);
+        if (assigned) checkProperty(write.right, assigned);
+        if (typeof part === "object") part.missing = join(part.missing, prior.missing);
+        return absent;
       }
       // Probe the whole operand before selecting a field. False survives ?? but
       // not ||, and only undefined activates a destructuring default.
@@ -459,12 +531,54 @@ export default defineRule({
         );
       }
 
+      function branches(test: ESTree.Node, shortCircuit: Probe | undefined) {
+        const { subject, inverted, coerced } = truthTest(guards, test);
+        const saved = captureKey(subject, false);
+        if (!saved) {
+          const yes = assume(guards, test, true);
+          let no = assume(guards, test, false);
+          if (shortCircuit && no) {
+            no = visit(test, no, (kind, path) => {
+              if (kind !== "truthy") shortCircuit(kind, path);
+            });
+          }
+          return { yes, no };
+        }
+
+        // Probe a saved condition once. Combine equal short-circuit values so
+        // each additional guard adds a bounded number of visits.
+        const outcomes: Partial<Record<Outcome, Guards>> = {};
+        const missing = visit(subject, guards, (kind, path) => {
+          outcomes[kind] = join(outcomes[kind], path) ?? path;
+        });
+        const known = guards.get(saved);
+        const fact = (path: Guards | undefined, truthy: boolean) =>
+          path && (known === undefined || known === truthy)
+            ? new Map(path).set(saved, truthy)
+            : undefined;
+        const yes = fact(outcomes.truthy, true);
+        if (shortCircuit && !coerced) {
+          for (const kind of ["falsy", "null"] as const) {
+            const path = fact(outcomes[kind], false);
+            if (path) shortCircuit(kind, path);
+          }
+          return { yes, no: fact(missing, false) };
+        }
+        const no = fact(join(missing, join(outcomes.falsy, outcomes.null)), false);
+        const selected = inverted ? { yes: no, no: yes } : { yes, no };
+        if (shortCircuit && selected.no) {
+          shortCircuit("falsy", selected.no);
+          return { yes: selected.yes, no: undefined };
+        }
+        return selected;
+      }
+
       function unknownValue(path: Guards) {
         let target = part;
         while (typeof target === "object") target = target.next;
         if (typeof target === "function") {
           target("truthy", path);
-          if (!key) target("falsy", path);
+          if (!key && (typeof part === "object" || !objectParameter(node))) target("falsy", path);
         }
       }
 
@@ -474,7 +588,7 @@ export default defineRule({
         let missing: Guards | undefined;
         const pending = eachSource(value, field, guards, (source, selected) => {
           const result = source.property
-            ? checkProperty(source.value, selected)
+            ? checkWrite(source.value, selected)
             : visit(source.value, selected);
           missing = join(missing, result);
         });
@@ -498,7 +612,7 @@ export default defineRule({
         typeof part === "function" &&
         (value.type === "BinaryExpression" ||
           (value.type === "UnaryExpression" && value.operator === "!") ||
-          booleanOperand(value))
+          booleanOperand(value, guards))
       ) {
         const yes = assume(guards, value, true);
         const no = assume(guards, value, false);
@@ -534,17 +648,12 @@ export default defineRule({
       ) {
         const conditional = value.type === "ConditionalExpression";
         const test = conditional ? value.test : value.left;
-        const yes = assume(guards, test, true);
-        const no = assume(guards, test, false);
+        const { yes, no } =
+          typeof part === "function"
+            ? branches(test, conditional ? undefined : part)
+            : { yes: assume(guards, test, true), no: assume(guards, test, false) };
         const onTrue = yes && visit(conditional ? value.consequent : value.right, yes);
-        let onFalse = conditional && no ? visit(value.alternate, no) : no;
-        if (!conditional && no && typeof part === "function") {
-          // A short-circuited && returns its left operand, including false and null.
-          onFalse = visit(test, no, (kind, path) => {
-            if (kind !== "truthy") part(kind, path);
-          });
-        }
-        remaining = join(onTrue, onFalse);
+        remaining = join(onTrue, conditional && no ? visit(value.alternate, no) : no);
       } else if (field !== undefined && value.type === "ObjectExpression") {
         for (const property of value.properties.toReversed()) {
           if (property.type === "SpreadElement") {
