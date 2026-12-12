@@ -1553,3 +1553,61 @@ for (const [name, setup, test] of [
     ),
   );
 }
+
+for (const [name, setup] of [
+  ["scalar", 'const endpoint = workspace?.origin ?? "http://";'],
+  ["empty object", 'const { origin: endpoint = "http://" } = workspace ?? {};'],
+  [
+    "named object",
+    'const route = { endpoint: workspace?.origin }; const { endpoint = "http://" } = route;',
+  ],
+]) {
+  const predicate = 'endpoint.startsWith("http://")';
+  rule.valid(
+    `skips the nullish fallback after the ${name} string default`,
+    registration(
+      `${raw} ${setup} const selected = (${predicate} && shared) ?? raw;`,
+      "...selected",
+      optionalWorkspace,
+    ),
+  );
+  rule.invalid(
+    `checks the false result captured after the ${name} string default`,
+    registration(
+      `${setup} const { inputSchema: enabled } = { inputSchema: ${predicate} };`,
+      "inputSchema: (enabled ? shared.inputSchema : undefined) ?? readInput",
+      optionalWorkspace,
+    ),
+  );
+}
+
+rule.invalid(
+  "keeps the nullish fallback when a default supplies a custom method",
+  registration(
+    `${raw} const endpoint = workspace?.origin ?? { startsWith: () => undefined };
+     const selected = (endpoint.startsWith("http://") && shared) ?? raw;`,
+    "...selected",
+    optionalWorkspace,
+  ),
+);
+
+for (const [test, field, unreachable] of [
+  ["flag === undefined", "inputSchema", "!workspace"],
+  ["flag !== undefined", "outputSchema", "workspace"],
+  ["undefined === flag", "inputSchema", "!workspace"],
+]) {
+  const options = (arms: string) =>
+    registration(
+      `const readOutput = z.object({});
+       const raw = { ...shared, ${field}: ${field === "inputSchema" ? "readInput" : "readOutput"} };
+       const flag = ${optionalOrigin};
+       if (${test}) workspace = ${replacement};
+       const selected = (flag && shared) ?? (${unreachable} ? ${arms});`,
+      "...selected",
+      optionalWorkspace,
+    );
+  rule.valid(`tracks the receiver after a write guarded by ${test}`, options("raw : shared"));
+  rule.invalid(`checks the reachable ${field} after ${test}`, options("shared : raw"), (output) =>
+    assert.include(output, `Define ${field}`),
+  );
+}
