@@ -14,6 +14,10 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 		stored_bytes: 0,
 		object_count: 0
 	};
+	// Raw JSON, because JavaScript numbers cannot hold these counters.
+	const largeBucket = JSON.stringify({ ...bucket, name: 'large-bucket' })
+		.replace('"stored_bytes":0', '"stored_bytes":9007199254740993')
+		.replace('"object_count":0', '"object_count":9223372036854775807');
 	const identity = {
 		id: 'tok_01jd3p5d9v1n6z8r0t2v4x6y8a',
 		workspace_id: 'ws_test',
@@ -54,6 +58,8 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 		if (request.url === 'https://api.kofra.app/v1/tokens/verify') return Response.json(identity);
 		if (request.url === `https://api.kofra.app/v1/buckets/${bucket.name}`)
 			return Response.json(bucket);
+		if (request.url === 'https://api.kofra.app/v1/buckets/large-bucket')
+			return new Response(largeBucket);
 		if (request.url === 'https://api.kofra.app/v1/buckets') {
 			if (request.method === 'POST') {
 				if (token !== writeAuthorization)
@@ -121,6 +127,11 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 		const get = await client.callTool({ name: 'bucket_get', arguments: { bucket: bucket.name } });
 		assert.equal(get.isError, undefined);
 		assert.deepEqual(JSON.parse(get.content[0].text), bucket);
+		const large = await client.callTool({
+			name: 'bucket_get',
+			arguments: { bucket: 'large-bucket' }
+		});
+		assert.equal(large.content[0].text, largeBucket);
 		const list = await client.callTool({ name: 'buckets_list', arguments: {} });
 		assert.equal(list.isError, undefined);
 		assert.deepEqual(JSON.parse(list.content[0].text), { data: [bucket], next_cursor: null });
@@ -145,6 +156,7 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 		assert.deepEqual(fetched, [
 			['https://api.kofra.app/v1/tokens/verify', authorization],
 			[`https://api.kofra.app/v1/buckets/${bucket.name}`, authorization],
+			['https://api.kofra.app/v1/buckets/large-bucket', authorization],
 			['https://api.kofra.app/v1/buckets', authorization],
 			['https://api.kofra.app/v1/buckets', authorization],
 			['https://api.kofra.app/v1/buckets', writeAuthorization],
