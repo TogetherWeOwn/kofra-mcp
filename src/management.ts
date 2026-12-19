@@ -1,7 +1,7 @@
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { Core, KofraError, type CallOptions } from '../content/sdk/core.ts';
-import { resources, UsageApi } from '../content/sdk/operations.ts';
+import { resources } from '../content/sdk/operations.ts';
 import { errorsByCode } from './content';
 import { stripControls } from './sanitize';
 import { cacheToolSchema } from './tool-schema';
@@ -78,7 +78,7 @@ const DELETE = {
 
 const bucketName = z.string().regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
 const keyId = z.string().regex(/^[A-Z0-9]{16,128}$/);
-const count = z.number().int().nonnegative();
+const count = z.int64().nonnegative();
 const timestamp = z.iso.datetime({ offset: true });
 const date = z.iso.date().refine((value) => value >= '0001-01-01');
 const opaqueCursor = z
@@ -116,26 +116,25 @@ const key = z.object({
 	created_at: timestamp,
 	last_used_at: timestamp.nullable()
 });
-const usageCount = z.int64().nonnegative();
 const currentUsage = z.object({
 	as_of: timestamp,
-	stored_bytes: usageCount,
-	object_count: usageCount,
-	storage_limit_bytes: usageCount.nullable(),
+	stored_bytes: count,
+	object_count: count,
+	storage_limit_bytes: count.nullable(),
 	over_limit: z.object({ since: timestamp, deadline_at: timestamp.nullable() }).nullable(),
 	upload_24h: z.object({
-		limit_bytes: usageCount.nullable(),
-		used_bytes: usageCount,
-		remaining_bytes: usageCount.nullable(),
+		limit_bytes: count.nullable(),
+		used_bytes: count,
+		remaining_bytes: count.nullable(),
 		resets_at: timestamp
 	}),
 	downloads: z.object({
 		period_start: timestamp,
-		allowance_bytes: usageCount.nullable(),
-		used_bytes: usageCount,
-		over_bytes: usageCount
+		allowance_bytes: count.nullable(),
+		used_bytes: count,
+		over_bytes: count
 	}),
-	open_uploads: z.object({ count: usageCount, limit: usageCount })
+	open_uploads: z.object({ count, limit: count })
 });
 const usageDay = z.object({
 	day: date,
@@ -292,7 +291,7 @@ function parse<Output extends z.ZodType, Response>(
 
 // JSON.parse has already checked the token's syntax. Shift the decimal point
 // on the source digits so neither rounding nor underflow can hide a fraction.
-function usageInteger(source: string): bigint | undefined {
+function exactInteger(source: string): bigint | undefined {
 	const [mantissa = '', exponent = '0'] = source.split(/[eE]/);
 	const [whole = '', fraction = ''] = mantissa.split('.');
 	const digits = whole + fraction;
@@ -306,10 +305,12 @@ function usageInteger(source: string): bigint | undefined {
 	return BigInt(digits.slice(first, end).padEnd(width, '0'));
 }
 
-function reviveUsageNumber(_field: string, value: unknown, context?: { source?: string }) {
+function reviveInteger(_field: string, value: unknown, context?: { source?: string }) {
 	if (typeof value !== 'number') return value;
-	return context?.source && usageInteger(context.source);
+	return context?.source && exactInteger(context.source);
 }
+
+type Exact<T> = T extends number ? bigint : T extends object ? { [K in keyof T]: Exact<T[K]> } : T;
 
 function serializeInteger(_field: string, value: unknown) {
 	if (typeof value !== 'bigint') return value;
@@ -340,6 +341,25 @@ export function registerManagementTools(
 	const config = { token, baseUrl: origin, maxRetries: 0, fetch };
 	const api = resources(new Core(config));
 	const verifyToken = (options: CallOptions) => api.tokens.verify({}, options);
+
+	// The SDK parses counters as JavaScript numbers, which round above 2^53 - 1.
+	// Parse the response body again to keep every digit.
+	async function exact<Reply>(
+		call: (sdk: ReturnType<typeof resources>) => Promise<Reply>
+	): Promise<Exact<Reply>> {
+		let original: Response | undefined;
+		const core = new Core({
+			...config,
+			async fetch(input, init) {
+				const response = await fetch(input, init);
+				if (response.ok) original = response.clone();
+				return response;
+			}
+		});
+		await call(resources(core));
+		if (!original) throw new Error('Missing API response');
+		return JSON.parse(await original.text(), reviveInteger);
+	}
 
 	async function run(
 		operation: 'read' | 'write',
@@ -378,7 +398,7 @@ export function registerManagementTools(
 		},
 		(args, { mcpReq }) =>
 			run('read', mcpReq.signal, async (options) =>
-				parse(bucketPage, await api.buckets.list(args, options))
+				parse(bucketPage, await exact((sdk) => sdk.buckets.list(args, options)))
 			)
 	);
 
@@ -391,7 +411,7 @@ export function registerManagementTools(
 		},
 		(args, { mcpReq }) =>
 			run('read', mcpReq.signal, async (options) =>
-				parse(bucket, await api.buckets.get(args, options))
+				parse(bucket, await exact((sdk) => sdk.buckets.get(args, options)))
 			)
 	);
 
@@ -406,7 +426,8 @@ export function registerManagementTools(
 			run(
 				'write',
 				mcpReq.signal,
-				async (options) => parse(bucket, await api.buckets.create({ body: { name } }, options)),
+				async (options) =>
+					parse(bucket, await exact((sdk) => sdk.buckets.create({ body: { name } }, options))),
 				idempotency_key
 			)
 	);
@@ -510,25 +531,9 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(_args, { mcpReq }) =>
-			run('read', mcpReq.signal, async (options) => {
-				let original: Response | undefined;
-				const usage = new UsageApi(
-					new Core({
-						...config,
-						async fetch(input, init) {
-							const response = await config.fetch(input, init);
-							if (response.ok) original = response.clone();
-							return response;
-						}
-					})
-				);
-				const snapshot = await usage.get({}, options);
-				if (!original) throw new Error('Missing usage response');
-				return parse<typeof currentUsage, typeof snapshot>(
-					currentUsage,
-					JSON.parse(await original.text(), reviveUsageNumber)
-				);
-			})
+			run('read', mcpReq.signal, async (options) =>
+				parse(currentUsage, await exact((sdk) => sdk.usage.get({}, options)))
+			)
 	);
 
 	server.registerTool(
@@ -550,7 +555,7 @@ export function registerManagementTools(
 			return run('read', mcpReq.signal, async (options) => {
 				const response = parse(
 					usagePage,
-					await api.usage.days({ after, limit: pageLimit, cursor }, options)
+					await exact((sdk) => sdk.usage.days({ after, limit: pageLimit, cursor }, options))
 				);
 				return {
 					data: response.data.filter(({ day }) => day >= start_date && day <= end_date),
