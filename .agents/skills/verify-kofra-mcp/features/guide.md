@@ -9,7 +9,8 @@ A user can look up the Codex setup instructions without connecting a workspace.
 
 ## How to get to it (user POV)
 
-Connect an MCP client to `/docs` or `/mcp` without a bearer, or launch
+Connect an MCP client to `/docs` or `/mcp` without a bearer. For stdio,
+[build the server](../../../../docs/user/install.md#local-stdio), then launch
 `node dist/kofra-mcp.mjs` without a token. The same guide is at `/docs/codex-quickstart.md`.
 
 ## Driving it with verify

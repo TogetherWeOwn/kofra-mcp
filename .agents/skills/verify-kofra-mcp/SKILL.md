@@ -43,8 +43,9 @@ Keep the log at the printed path under `.t3/verify-*/run.log`. Report the comman
 requests and observed replies. Require the mapped results, loopback alone, no remaining TCP listeners
 and `exit 0`. Keep failures and report any missing entry point. Never attach credentials or account data.
 
-Use the public client paths. The endpoint fixtures exercise tool visibility only. For a workspace
-action, mock only the upstream API and check what it received alongside the reply.
+Use the public client paths. The endpoint fixtures check tool visibility and one mocked `bucket_get`
+reply over stdio. For any other workspace action, mock only the upstream API and check what it
+received alongside the reply.
 The [management checks](../../../test/management.test.ts) cover that boundary separately.
 
 ## Cleanup
