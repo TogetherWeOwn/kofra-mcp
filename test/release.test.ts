@@ -14,6 +14,7 @@ import {
 } from '../tools/release/mcp-release.mjs';
 import {
 	checkCanary,
+	mcpClient,
 	readCapped,
 	readMcpReply,
 	ReleaseError,
@@ -40,7 +41,37 @@ const EARLIER = '11111111-2222-4333-8444-555555555555';
 const REQUEST_ID = '22222222-3333-4444-8555-666666666666';
 const DEFAULT_ATTEMPTS = 30;
 const DEFAULT_PAUSE_MS = 2_000;
+const DEFAULT_TIMEOUT_MS = 20_000;
+const MAX_TIMER_MS = 2_147_483_647;
 let served = VERSION;
+
+function erroredResponse(init: ResponseInit = {}): Response {
+	return new Response(
+		new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.error(new TypeError('terminated'));
+			}
+		}),
+		init
+	);
+}
+
+function stuckCancelResponse(init: ResponseInit = {}): {
+	response: Response;
+	cancelCalled: () => boolean;
+} {
+	let called = false;
+	const stream = new ReadableStream<Uint8Array>({
+		cancel() {
+			called = true;
+			return new Promise<void>(() => {});
+		}
+	});
+	return {
+		response: new Response(stream, init),
+		cancelCalled: () => called
+	};
+}
 
 function trackedResponse(
 	body: string,
@@ -111,6 +142,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	served = VERSION;
@@ -591,16 +623,290 @@ describe('versioned fetch', () => {
 			{ version: VERSION, settle: { attempts: Number.NaN } },
 			{ version: VERSION, settle: { attempts: Number.POSITIVE_INFINITY } },
 			{ version: VERSION, settle: { pauseMs: -1 } },
+			{ version: VERSION, settle: { pauseMs: 0.5 } },
+			{ version: VERSION, settle: { pauseMs: MAX_TIMER_MS + 1 } },
+			{ version: VERSION, settle: { pauseMs: 4_294_967_296 } },
 			{ version: VERSION, settle: { pauseMs: Number.NaN } },
 			{ version: VERSION, settle: { pauseMs: Number.POSITIVE_INFINITY } },
 			{ version: VERSION, settle: { timeoutMs: 0 } },
 			{ version: VERSION, settle: { timeoutMs: -5 } },
+			{ version: VERSION, settle: { timeoutMs: 0.5 } },
+			{ version: VERSION, settle: { timeoutMs: MAX_TIMER_MS + 1 } },
+			{ version: VERSION, settle: { timeoutMs: 4_294_967_296 } },
 			{ version: VERSION, settle: { timeoutMs: Number.NaN } },
 			{ version: VERSION, settle: { timeoutMs: Number.POSITIVE_INFINITY } }
 		]) {
 			expect(() => versionedFetch(transport, bad.version, bad.settle)).toThrow(ReleaseError);
 		}
 		expect(transport).not.toHaveBeenCalled();
+	});
+
+	it('accepts Node-safe timer boundaries, applies the default timeout and overrides caller signals per attempt', async () => {
+		vi.useFakeTimers({ now: NOW });
+		const warnings: Error[] = [];
+		const onWarning = (warning: Error) => {
+			warnings.push(warning);
+		};
+		process.on('warning', onWarning);
+		const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+
+		try {
+			const caller = new AbortController();
+			caller.abort();
+			const defaultSignals: Array<AbortSignal | null | undefined> = [];
+			let defaultCalls = 0;
+			const defaultTransport = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+				defaultCalls++;
+				defaultSignals.push(init?.signal);
+				return new Response(defaultCalls === 1 ? 'old' : 'intended', {
+					status: 200,
+					headers: {
+						'Kofra-MCP-Version': defaultCalls === 1 ? EARLIER : VERSION,
+						'Kofra-Request-Id': REQUEST_ID
+					}
+				});
+			});
+			const defaultOutcome = settleOutcome(
+				versionedFetch(defaultTransport, VERSION)('https://mcp.kofra.app/llms.txt', {
+					signal: caller.signal
+				})
+			);
+			await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS);
+			const defaultResult = await defaultOutcome;
+			expect(defaultResult.ok).toBe(true);
+			expect(defaultCalls).toBe(2);
+			expect(timeoutSpy.mock.calls).toEqual([[DEFAULT_TIMEOUT_MS], [DEFAULT_TIMEOUT_MS]]);
+			expect(defaultSignals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+			expect(defaultSignals.every((signal) => signal !== caller.signal && !signal?.aborted)).toBe(
+				true
+			);
+			expect(new Set(defaultSignals).size).toBe(2);
+
+			timeoutSpy.mockClear();
+			let minCalls = 0;
+			const minTransport = vi.fn(async () => {
+				minCalls++;
+				return new Response('ok', {
+					status: 200,
+					headers: {
+						'Kofra-MCP-Version': minCalls === 1 ? EARLIER : VERSION,
+						'Kofra-Request-Id': REQUEST_ID
+					}
+				});
+			});
+			const minOutcome = settleOutcome(
+				versionedFetch(minTransport, VERSION, { attempts: 2, pauseMs: 0, timeoutMs: 1 })(
+					'https://mcp.kofra.app/llms.txt'
+				)
+			);
+			await vi.advanceTimersByTimeAsync(0);
+			expect((await minOutcome).ok).toBe(true);
+			expect(minCalls).toBe(2);
+			expect(timeoutSpy.mock.calls).toEqual([[1], [1]]);
+
+			timeoutSpy.mockClear();
+			let maxCalls = 0;
+			const maxTransport = vi.fn(async () => {
+				maxCalls++;
+				return new Response('ok', {
+					status: 200,
+					headers: {
+						'Kofra-MCP-Version': maxCalls === 1 ? EARLIER : VERSION,
+						'Kofra-Request-Id': REQUEST_ID
+					}
+				});
+			});
+			const maxOutcome = settleOutcome(
+				versionedFetch(maxTransport, VERSION, {
+					attempts: 2,
+					pauseMs: MAX_TIMER_MS,
+					timeoutMs: MAX_TIMER_MS
+				})('https://mcp.kofra.app/llms.txt')
+			);
+			await vi.advanceTimersByTimeAsync(MAX_TIMER_MS - 1);
+			expect(maxCalls).toBe(1);
+			await vi.advanceTimersByTimeAsync(1);
+			expect((await maxOutcome).ok).toBe(true);
+			expect(maxCalls).toBe(2);
+			expect(timeoutSpy.mock.calls).toEqual([[MAX_TIMER_MS], [MAX_TIMER_MS]]);
+			expect(vi.getTimerCount()).toBe(0);
+			expect(warnings.filter((warning) => warning.name === 'TimeoutOverflowWarning')).toEqual([]);
+		} finally {
+			process.off('warning', onWarning);
+		}
+	});
+
+	it('preserves terminal ReleaseErrors when body cleanup errors or never settles', async () => {
+		vi.useFakeTimers({ now: NOW });
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => {
+			unhandled.push(reason);
+		};
+		process.on('unhandledRejection', onUnhandled);
+
+		try {
+			const intendedHeaders = { 'Kofra-MCP-Version': VERSION, 'Kofra-Request-Id': REQUEST_ID };
+
+			const erroredHttpTransport = vi.fn(async () =>
+				erroredResponse({ status: 500, headers: intendedHeaders })
+			);
+			const erroredHttpResult = await settleOutcome(
+				mcpClient(base, '/mcp', versionedFetch(erroredHttpTransport, VERSION)).connect()
+			);
+			expect(erroredHttpResult.ok).toBe(false);
+			if (!erroredHttpResult.ok) {
+				expect(erroredHttpResult.error).toBeInstanceOf(ReleaseError);
+				expect((erroredHttpResult.error as Error).message).toBe(
+					'/mcp initialize returned HTTP 500'
+				);
+			}
+			expect(erroredHttpTransport).toHaveBeenCalledTimes(1);
+			expect(vi.getTimerCount()).toBe(0);
+
+			const stuckHttp = stuckCancelResponse({ status: 500, headers: intendedHeaders });
+			const stuckHttpTransport = vi.fn(async () => stuckHttp.response);
+			const stuckHttpResult = await settleOutcome(
+				mcpClient(base, '/mcp', versionedFetch(stuckHttpTransport, VERSION)).connect()
+			);
+			expect(stuckHttpResult.ok).toBe(false);
+			if (!stuckHttpResult.ok) {
+				expect(stuckHttpResult.error).toBeInstanceOf(ReleaseError);
+				expect((stuckHttpResult.error as Error).message).toBe('/mcp initialize returned HTTP 500');
+			}
+			expect(stuckHttp.cancelCalled()).toBe(true);
+			expect(stuckHttpTransport).toHaveBeenCalledTimes(1);
+			expect(vi.getTimerCount()).toBe(0);
+
+			const secret = btoa('x'.repeat(32));
+			const trigger = await checkerTrigger(await checkerKey(secret));
+			const canaryErroredTransport = vi.fn(async () =>
+				erroredResponse({ status: 500, headers: intendedHeaders })
+			);
+			const canaryReply = await checker.fetch(
+				new Request('https://checker.example.workers.dev/check', {
+					method: 'POST',
+					headers: { [TRIGGER_HEADER]: trigger }
+				}),
+				{
+					CHECKER_KEY: secret,
+					CHECKER_EXPIRES_AT: NOW + 60_000,
+					MCP_CANARY_TOKEN: TOKEN,
+					MCP_CANARY_WORKSPACE: WORKSPACE,
+					RELEASE_VERSION: VERSION,
+					RELEASE_WORKER: { fetch: canaryErroredTransport }
+				}
+			);
+			expect(canaryReply.status).toBe(500);
+			expect(await canaryReply.text()).toBe('/mcp initialize returned HTTP 500');
+			expect(canaryErroredTransport).toHaveBeenCalledTimes(1);
+
+			const missingIdErroredTransport = vi.fn(async () =>
+				erroredResponse({ status: 200, headers: { 'Kofra-MCP-Version': VERSION } })
+			);
+			const missingIdErroredResult = await settleOutcome(
+				versionedFetch(missingIdErroredTransport, VERSION)('https://mcp.kofra.app/mcp')
+			);
+			expect(missingIdErroredResult.ok).toBe(false);
+			if (!missingIdErroredResult.ok) {
+				expect(missingIdErroredResult.error).toBeInstanceOf(ReleaseError);
+				expect((missingIdErroredResult.error as Error).message).toBe(
+					'A release response had no valid Kofra-Request-Id'
+				);
+			}
+			expect(missingIdErroredTransport).toHaveBeenCalledTimes(1);
+			expect(vi.getTimerCount()).toBe(0);
+
+			const missingIdStuck = stuckCancelResponse({
+				status: 200,
+				headers: { 'Kofra-MCP-Version': VERSION }
+			});
+			const missingIdStuckTransport = vi.fn(async () => missingIdStuck.response);
+			const missingIdStuckResult = await settleOutcome(
+				versionedFetch(missingIdStuckTransport, VERSION)('https://mcp.kofra.app/mcp')
+			);
+			expect(missingIdStuckResult.ok).toBe(false);
+			if (!missingIdStuckResult.ok) {
+				expect(missingIdStuckResult.error).toBeInstanceOf(ReleaseError);
+				expect((missingIdStuckResult.error as Error).message).toBe(
+					'A release response had no valid Kofra-Request-Id'
+				);
+			}
+			expect(missingIdStuck.cancelCalled()).toBe(true);
+			expect(missingIdStuckTransport).toHaveBeenCalledTimes(1);
+			expect(vi.getTimerCount()).toBe(0);
+
+			const exhaustedStuck = stuckCancelResponse({
+				status: 200,
+				headers: { 'Kofra-MCP-Version': EARLIER, 'Kofra-Request-Id': REQUEST_ID }
+			});
+			let exhaustedCalls = 0;
+			const exhaustedErroredThenStuck = vi.fn(async () => {
+				exhaustedCalls++;
+				return exhaustedCalls === 1
+					? erroredResponse({
+							status: 200,
+							headers: { 'Kofra-MCP-Version': EARLIER, 'Kofra-Request-Id': REQUEST_ID }
+						})
+					: exhaustedStuck.response;
+			});
+			const exhaustedOutcomeA = settleOutcome(
+				versionedFetch(exhaustedErroredThenStuck, VERSION, {
+					attempts: 2,
+					pauseMs: DEFAULT_PAUSE_MS
+				})('https://mcp.kofra.app/mcp')
+			);
+			await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS);
+			const exhaustedResultA = await exhaustedOutcomeA;
+			expect(exhaustedResultA.ok).toBe(false);
+			if (!exhaustedResultA.ok) {
+				expect(exhaustedResultA.error).toBeInstanceOf(ReleaseError);
+				expect((exhaustedResultA.error as Error).message).toBe(
+					'A response came from another Worker version'
+				);
+			}
+			expect(exhaustedStuck.cancelCalled()).toBe(true);
+			expect(exhaustedCalls).toBe(2);
+			expect(vi.getTimerCount()).toBe(0);
+
+			const firstStuck = stuckCancelResponse({
+				status: 200,
+				headers: { 'Kofra-MCP-Version': EARLIER, 'Kofra-Request-Id': REQUEST_ID }
+			});
+			let reversedCalls = 0;
+			const exhaustedStuckThenErrored = vi.fn(async () => {
+				reversedCalls++;
+				return reversedCalls === 1
+					? firstStuck.response
+					: erroredResponse({
+							status: 200,
+							headers: { 'Kofra-MCP-Version': EARLIER, 'Kofra-Request-Id': REQUEST_ID }
+						});
+			});
+			const exhaustedOutcomeB = settleOutcome(
+				versionedFetch(exhaustedStuckThenErrored, VERSION, {
+					attempts: 2,
+					pauseMs: DEFAULT_PAUSE_MS
+				})('https://mcp.kofra.app/mcp')
+			);
+			await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS);
+			const exhaustedResultB = await exhaustedOutcomeB;
+			expect(exhaustedResultB.ok).toBe(false);
+			if (!exhaustedResultB.ok) {
+				expect(exhaustedResultB.error).toBeInstanceOf(ReleaseError);
+				expect((exhaustedResultB.error as Error).message).toBe(
+					'A response came from another Worker version'
+				);
+			}
+			expect(firstStuck.cancelCalled()).toBe(true);
+			expect(reversedCalls).toBe(2);
+			expect(vi.getTimerCount()).toBe(0);
+
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off('unhandledRejection', onUnhandled);
+		}
 	});
 
 	it('retries old same-commit and error responses on deterministic delays with a fresh signal per attempt', async () => {
