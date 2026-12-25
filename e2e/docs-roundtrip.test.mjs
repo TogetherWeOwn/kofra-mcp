@@ -138,6 +138,10 @@ async function assertSearchRoundTrip(client, query, expectedSlug, { limit = 3, e
 	return topDocument;
 }
 
+function markdownLinkTargets(markdown) {
+	return new Set([...markdown.matchAll(/\]\((https:\/\/[^)\s]+)\)/g)].map(([, href]) => href));
+}
+
 async function assertBillingSynonyms(client) {
 	await Promise.all(
 		BILLING_SYNONYM_QUERIES.map(async (query) => {
@@ -145,8 +149,9 @@ async function assertBillingSynonyms(client) {
 				limit: 3,
 				expectTotal: 1
 			});
-			assert.ok(doc.structuredContent.text.includes('https://kofra.app/pricing'), query);
-			assert.ok(doc.structuredContent.text.includes('https://console.kofra.app/billing'), query);
+			const links = markdownLinkTargets(doc.structuredContent.text);
+			assert.ok(links.has('https://kofra.app/pricing'), query);
+			assert.ok(links.has('https://console.kofra.app/billing'), query);
 		})
 	);
 }
