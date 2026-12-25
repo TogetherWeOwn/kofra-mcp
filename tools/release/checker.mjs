@@ -16,13 +16,31 @@ const CHECKER_NAME = /^ts-kofra-mcp-releasecanary-checker-[0-9a-f]{24}$/;
 const MODULES = ['canary-worker.mjs', 'smoke-checks.mjs'];
 const CHECKER_WINDOW_MS = 5 * 60_000;
 
-// Keep one short printable line so a reason cannot add lines or commands to the CI log.
-async function failureReason(response) {
-	const line = (await readCapped(response))
+// CI prints this in a public log. Keep one short printable line so a reply cannot add lines or commands
+// to it, and drop error page markup, which can name the caller's address.
+async function describeReply(response) {
+	const body = await readCapped(response).catch(() => '');
+	const line = body
 		.replace(/[^\x20-\x7e]+/g, ' ')
 		.trim()
-		.slice(0, 200);
-	return line ? `: ${line}` : '';
+		.slice(0, 120);
+	const code = /\berror(?: code)?:?\s*(\d{3,5})\b/i.exec(body.replace(/<[^<>]*>/g, ' '))?.[1];
+	const ray = /^[0-9a-f]{16}(?:-[A-Z]{3})?$/.exec(response.headers.get('cf-ray') ?? '')?.[0];
+	const facts = [`HTTP ${response.status}`];
+	if (ray) facts.push(`cf-ray ${ray}`);
+	if (code) facts.push(`Cloudflare error ${code}`);
+	return {
+		code,
+		reason: line && !line.startsWith('<') ? `: ${line}` : '',
+		facts: ` (${facts.join(', ')})`
+	};
+}
+
+// Cloudflare answers a new workers.dev address with 404 until it propagates, and with 503 and error 1105
+// when the Worker has not finished loading. The checker reports a failed check as 500, never as either.
+// https://developers.cloudflare.com/workers/observability/errors/#error-pages-generated-by-workers
+function isStarting(status, code) {
+	return status === 404 || (status === 503 && code === '1105');
 }
 
 export function newCheckerName() {
@@ -128,17 +146,18 @@ export async function runChecker({
 					throw new ReleaseError('Private canary invocation timed out');
 				return undefined;
 			});
-			if (response && response.status !== 404) {
-				const signed = response.status === 204 && response.headers.get(PROOF_HEADER) === proof;
-				if (!signed)
-					throw new ReleaseError(
-						`Private canary failed or returned no signed success proof${await failureReason(response)}`
-					);
+			if (response?.status === 204 && response.headers.get(PROOF_HEADER) === proof) {
 				await response.body?.cancel();
 				break;
 			}
-			await response?.body?.cancel();
-			check(Date.now() < deadline, 'The release checker did not start serving');
+			const reply = response && (await describeReply(response));
+			if (reply && !isStarting(response.status, reply.code))
+				throw new ReleaseError(
+					`Private canary failed or returned no signed success proof${reply.reason}${reply.facts}`
+				);
+			const facts = reply?.facts ?? ' (no HTTP reply)';
+			check(Date.now() < deadline, `The release checker did not start serving${facts}`);
+			console.log(`Waiting for the release checker to start serving${facts}.`);
 			await delay(5_000);
 		}
 		console.log(
