@@ -12,10 +12,16 @@ export function check(condition, message) {
 	if (!condition) throw new ReleaseError(message);
 }
 
+function cancelBody(response) {
+	try {
+		Promise.resolve(response.body?.cancel()).catch(() => {});
+	} catch {}
+}
+
 export async function readCapped(response) {
 	const declared = Number(response.headers.get('Content-Length'));
 	if (declared > MAX_SMOKE_BYTES) {
-		await response.body?.cancel();
+		cancelBody(response);
 		throw new ReleaseError('A smoke response exceeded the size limit');
 	}
 	if (!response.body) return '';
@@ -27,7 +33,8 @@ export async function readCapped(response) {
 		if (done) break;
 		bytes += value.byteLength;
 		if (bytes > MAX_SMOKE_BYTES) {
-			await reader.cancel();
+			reader.releaseLock();
+			cancelBody(response);
 			throw new ReleaseError('A smoke response exceeded the size limit');
 		}
 		chunks.push(value);
@@ -81,7 +88,8 @@ export async function readMcpReply(response, id) {
 			if (done) return null;
 		}
 	} finally {
-		await reader.cancel().catch(() => {});
+		reader.releaseLock();
+		cancelBody(response);
 	}
 }
 
@@ -107,7 +115,7 @@ export function mcpClient(base, route, fetch, authorization) {
 		check(response.ok, `${route} ${method} returned HTTP ${response.status}`);
 		session = response.headers.get('Mcp-Session-Id') ?? session;
 		if (notify) {
-			await response.body?.cancel();
+			cancelBody(response);
 			return undefined;
 		}
 		const reply = await readMcpReply(response, message.id);
