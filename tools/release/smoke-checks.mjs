@@ -104,7 +104,10 @@ export function mcpClient(base, route, fetch, authorization) {
 			body: JSON.stringify(message),
 			redirect: 'manual'
 		});
-		check(response.ok, `${route} ${method} returned HTTP ${response.status}`);
+		if (!response.ok) {
+			await response.body?.cancel();
+			throw new ReleaseError(`${route} ${method} returned HTTP ${response.status}`);
+		}
 		session = response.headers.get('Mcp-Session-Id') ?? session;
 		if (notify) {
 			await response.body?.cancel();
@@ -155,6 +158,12 @@ export function versionedFetch(
 	{ attempts = 30, pauseMs = 2_000, timeoutMs = 20_000 } = {}
 ) {
 	check(VERSION_ID.test(version), 'RELEASE_VERSION is missing or invalid');
+	check(
+		Number.isSafeInteger(attempts) && attempts >= 1,
+		'Retry attempts must be a positive integer'
+	);
+	check(Number.isFinite(pauseMs) && pauseMs >= 0, 'Retry pause must be a non-negative number');
+	check(Number.isFinite(timeoutMs) && timeoutMs > 0, 'Retry timeout must be a positive number');
 	return async (input, init = {}) => {
 		for (let attempt = 1; ; attempt++) {
 			const response = await fetch(input, { ...init, signal: AbortSignal.timeout(timeoutMs) });

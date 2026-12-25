@@ -12,7 +12,13 @@ import {
 	routeMatchesHost,
 	smokePublic
 } from '../tools/release/mcp-release.mjs';
-import { checkCanary, readCapped, readMcpReply } from '../tools/release/smoke-checks.mjs';
+import {
+	checkCanary,
+	readCapped,
+	readMcpReply,
+	ReleaseError,
+	versionedFetch
+} from '../tools/release/smoke-checks.mjs';
 import checker, {
 	checkerKey,
 	checkerProof,
@@ -31,8 +37,74 @@ const DAY_MS = 86_400_000;
 const FUTURE = new Date(NOW + 60 * DAY_MS).toISOString();
 const VERSION = '0f6a2b4c-1d3e-4f50-8a9b-0c1d2e3f4a5b';
 const EARLIER = '11111111-2222-4333-8444-555555555555';
+const REQUEST_ID = '22222222-3333-4444-8555-666666666666';
+const DEFAULT_ATTEMPTS = 30;
+const DEFAULT_PAUSE_MS = 2_000;
 let served = VERSION;
-let stale = 0;
+
+function trackedResponse(
+	body: string,
+	init: ResponseInit = {}
+): { response: Response; cancelled: () => boolean } {
+	let wasCancelled = false;
+	const stream = new ReadableStream<Uint8Array>({
+		start(controller) {
+			if (body) controller.enqueue(new TextEncoder().encode(body));
+			controller.close();
+		},
+		cancel() {
+			wasCancelled = true;
+		}
+	});
+	return {
+		response: new Response(stream, init),
+		cancelled: () => wasCancelled
+	};
+}
+
+function trackBody(response: Response): { response: Response; cancelled: () => boolean } {
+	let wasCancelled = false;
+	const source = response.body;
+	if (!source) return { response, cancelled: () => wasCancelled };
+	const reader = source.getReader();
+	const stream = new ReadableStream<Uint8Array>({
+		async pull(controller) {
+			const { done, value } = await reader.read();
+			if (done) controller.close();
+			else controller.enqueue(value);
+		},
+		async cancel(reason) {
+			wasCancelled = true;
+			await reader.cancel(reason);
+		}
+	});
+	return {
+		response: new Response(stream, {
+			status: response.status,
+			statusText: response.statusText,
+			headers: response.headers
+		}),
+		cancelled: () => wasCancelled
+	};
+}
+
+async function rpcMethod(request: Request): Promise<string> {
+	const raw = await request.clone().text();
+	if (!raw) return '';
+	const parsed = JSON.parse(raw) as { method?: string; params?: { name?: string } };
+	return parsed.method === 'tools/call'
+		? `tools/call:${parsed.params?.name ?? ''}`
+		: (parsed.method ?? '');
+}
+
+function settleOutcome<T>(
+	promise: Promise<T>
+): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
+	return promise.then(
+		(value) => ({ ok: true as const, value }),
+		(error: unknown) => ({ ok: false as const, error })
+	);
+}
 
 beforeEach(() => {
 	vi.setSystemTime(NOW);
@@ -42,7 +114,6 @@ afterEach(() => {
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	served = VERSION;
-	stale = 0;
 });
 
 function stagingApi(info: Record<string, unknown>) {
@@ -82,14 +153,15 @@ function stagingApi(info: Record<string, unknown>) {
 	return seen;
 }
 
-// Requests after the index readiness check can still reach the earlier version.
-function releaseWorker(request: Request) {
-	const earlier = stale > 0 && new URL(request.url).pathname !== '/';
-	if (earlier) stale--;
+function workerCall(request: Request, version = VERSION) {
 	return call(request, undefined, {
 		KOFRA_API_ORIGIN: 'https://api-staging.kofra.app',
-		CF_VERSION_METADATA: { id: earlier ? EARLIER : served }
+		CF_VERSION_METADATA: { id: version }
 	});
+}
+
+function releaseWorker(request: Request) {
+	return workerCall(request, served);
 }
 
 const base = `https://${HOST}`;
@@ -232,31 +304,249 @@ describe('release smoke', () => {
 	});
 
 	it('fails while another Worker version answers', async () => {
+		vi.useFakeTimers({ now: NOW });
 		stagingApi(info);
 		served = EARLIER;
 		await expect(smokePublic(publicOptions, publicFetch as typeof fetch)).rejects.toThrow(
 			'did not start serving'
 		);
-		await expect(checkCanary(fixture, bindingFetch, { pauseMs: 0 })).rejects.toThrow(
-			'another Worker version'
-		);
+		const canaryFailure = settleOutcome(checkCanary(fixture, bindingFetch));
+		await vi.advanceTimersByTimeAsync((DEFAULT_ATTEMPTS - 1) * DEFAULT_PAUSE_MS);
+		const settled = await canaryFailure;
+		expect(settled.ok).toBe(false);
+		if (!settled.ok) {
+			expect(settled.error).toBeInstanceOf(ReleaseError);
+			expect((settled.error as Error).message).toContain('another Worker version');
+		}
+		expect(vi.getTimerCount()).toBe(0);
 		await expect(
 			smokePublic({ ...publicOptions, version: '' }, publicFetch as typeof fetch)
 		).rejects.toThrow('RELEASE_VERSION');
 	});
 
-	it('resends requests that the earlier version still answers', async () => {
+	it('resends mixed same-commit earlier answers mid-sequence in smokePublic and checkCanary', async () => {
+		vi.useFakeTimers({ now: NOW });
 		stagingApi(info);
-		stale = 3;
-		await smokePublic({ ...publicOptions, settle: { pauseMs: 0 } }, publicFetch as typeof fetch);
-		expect(stale).toBe(0);
-		stale = 3;
-		await checkCanary(fixture, bindingFetch, { pauseMs: 0 });
-		expect(stale).toBe(0);
-		stale = 30;
-		await expect(checkCanary(fixture, bindingFetch, { pauseMs: 0 })).rejects.toThrow(
-			'another Worker version'
-		);
+		const seenSessionHeaders: string[] = [];
+		const staleByKey = new Map<string, number>([
+			['GET /llms.txt', 1],
+			['POST /docs initialize', 2],
+			['POST /docs tools/call:docs_search', 1],
+			['POST /mcp tools/list', 1]
+		]);
+		const oldBodies: Array<() => boolean> = [];
+		const mixedPublicFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const request = new Request(input, init);
+			expect(new URL(request.url).origin).toBe(base);
+			expect(request.headers.has('Authorization')).toBe(false);
+			const path = new URL(request.url).pathname;
+			const postMethod =
+				request.method === 'POST' && !request.headers.has('Origin') ? await rpcMethod(request) : '';
+			const key = `${request.method} ${path}${postMethod ? ` ${postMethod}` : ''}`;
+			const session = request.headers.get('Mcp-Session-Id');
+			if (session) seenSessionHeaders.push(session);
+			const remaining = staleByKey.get(key) ?? 0;
+			if (remaining > 0) {
+				staleByKey.set(key, remaining - 1);
+				const sameCommit = await workerCall(request, EARLIER);
+				const headers = new Headers(sameCommit.headers);
+				if (postMethod === 'initialize') headers.set('Mcp-Session-Id', 'old-version-session');
+				const tracked = trackBody(
+					new Response(sameCommit.body, { status: sameCommit.status, headers })
+				);
+				oldBodies.push(tracked.cancelled);
+				return tracked.response;
+			}
+			return workerCall(request);
+		});
+
+		const smokeDone = settleOutcome(smokePublic(publicOptions, mixedPublicFetch as typeof fetch));
+		await vi.advanceTimersByTimeAsync(5 * DEFAULT_PAUSE_MS);
+		const smokeResult = await smokeDone;
+		expect(smokeResult).toEqual({ ok: true, value: undefined });
+		expect([...staleByKey.values()]).toEqual([0, 0, 0, 0]);
+		expect(oldBodies).toHaveLength(5);
+		expect(oldBodies.every((cancelled) => cancelled())).toBe(true);
+		expect(seenSessionHeaders).not.toContain('old-version-session');
+		expect(vi.getTimerCount()).toBe(0);
+
+		const canaryStale = new Map<string, Array<'same-commit' | 'old-500'>>([
+			['canary:initialize', ['same-commit']],
+			['canary:tools/call:whoami', ['same-commit', 'old-500']],
+			['canary:tools/call:buckets_list', ['old-500']],
+			['canary:tools/call:usage_current', ['same-commit']]
+		]);
+		const canaryOldBodies: Array<() => boolean> = [];
+		const mixedCanaryFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const request = new Request(input, init);
+			expect(request.url).toBe('https://kofra-mcp.invalid/mcp');
+			const auth = request.headers.get('Authorization');
+			const actor = auth === `Bearer ${TOKEN}` ? 'canary' : 'rejected';
+			const key = `${actor}:${await rpcMethod(request)}`;
+			const next = canaryStale.get(key)?.shift();
+			if (next === 'old-500') {
+				const tracked = trackedResponse('stale worker failure', {
+					status: 500,
+					headers: { 'Kofra-MCP-Version': EARLIER }
+				});
+				canaryOldBodies.push(tracked.cancelled);
+				return tracked.response;
+			}
+			if (next === 'same-commit') {
+				const tracked = trackBody(await workerCall(request, EARLIER));
+				canaryOldBodies.push(tracked.cancelled);
+				return tracked.response;
+			}
+			return workerCall(request);
+		});
+
+		const canaryDone = settleOutcome(checkCanary(fixture, mixedCanaryFetch));
+		await vi.advanceTimersByTimeAsync(5 * DEFAULT_PAUSE_MS);
+		const canaryResult = await canaryDone;
+		expect(canaryResult).toEqual({ ok: true, value: undefined });
+		expect([...canaryStale.values()].every((queue) => queue.length === 0)).toBe(true);
+		expect(canaryOldBodies).toHaveLength(5);
+		expect(canaryOldBodies.every((cancelled) => cancelled())).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('exhausts retries in smokePublic when a post-readiness MCP route stays on an earlier same-commit version', async () => {
+		vi.useFakeTimers({ now: NOW });
+		stagingApi(info);
+		let docsInitCalls = 0;
+		const cancelledBodies: Array<() => boolean> = [];
+		const stuckDocsFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const request = new Request(input, init);
+			const path = new URL(request.url).pathname;
+			const isDocsInit =
+				request.method === 'POST' &&
+				path === '/docs' &&
+				!request.headers.has('Origin') &&
+				(await rpcMethod(request)) === 'initialize';
+			if (isDocsInit) {
+				docsInitCalls++;
+				const tracked = trackBody(await workerCall(request, EARLIER));
+				cancelledBodies.push(tracked.cancelled);
+				return tracked.response;
+			}
+			return workerCall(request);
+		});
+
+		const outcome = settleOutcome(smokePublic(publicOptions, stuckDocsFetch as typeof fetch));
+		await vi.advanceTimersByTimeAsync((DEFAULT_ATTEMPTS - 1) * DEFAULT_PAUSE_MS - 1);
+		expect(docsInitCalls).toBe(DEFAULT_ATTEMPTS - 1);
+		await vi.advanceTimersByTimeAsync(1);
+		const result = await outcome;
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.error).toBeInstanceOf(ReleaseError);
+			expect((result.error as Error).message).toBe('A response came from another Worker version');
+		}
+		expect(docsInitCalls).toBe(DEFAULT_ATTEMPTS);
+		expect(cancelledBodies).toHaveLength(DEFAULT_ATTEMPTS);
+		expect(cancelledBodies.every((cancelled) => cancelled())).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('never counts a passing earlier version response when the intended version fails', async () => {
+		vi.useFakeTimers({ now: NOW });
+		stagingApi(info);
+		let mcpToolsCalls = 0;
+		let intendedErrorBodyCancelled: (() => boolean) | undefined;
+		const smokeTransport = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const request = new Request(input, init);
+			const path = new URL(request.url).pathname;
+			if (path === '/mcp' && (await rpcMethod(request)) === 'tools/list') {
+				mcpToolsCalls++;
+				if (mcpToolsCalls === 1) return workerCall(request, EARLIER);
+				const tracked = trackedResponse('internal failure', {
+					status: 500,
+					headers: {
+						'Kofra-MCP-Version': VERSION,
+						'Kofra-Request-Id': REQUEST_ID
+					}
+				});
+				intendedErrorBodyCancelled = tracked.cancelled;
+				return tracked.response;
+			}
+			return workerCall(request);
+		});
+
+		const smokeOutcome = settleOutcome(smokePublic(publicOptions, smokeTransport as typeof fetch));
+		await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS);
+		const smokeResult = await smokeOutcome;
+		expect(smokeResult.ok).toBe(false);
+		if (!smokeResult.ok) {
+			expect(smokeResult.error).toBeInstanceOf(ReleaseError);
+			expect((smokeResult.error as Error).message).toBe('/mcp tools/list returned HTTP 500');
+		}
+		expect(mcpToolsCalls).toBe(2);
+		expect(intendedErrorBodyCancelled?.()).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
+
+		let whoamiCalls = 0;
+		let canaryErrorBodyCancelled: (() => boolean) | undefined;
+		const canaryTransport = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const request = new Request(input, init);
+			const isCanaryWhoami =
+				request.headers.get('Authorization') === `Bearer ${TOKEN}` &&
+				(await rpcMethod(request)) === 'tools/call:whoami';
+			if (isCanaryWhoami) {
+				whoamiCalls++;
+				if (whoamiCalls === 1) return workerCall(request, EARLIER);
+				const tracked = trackedResponse('intended canary failure', {
+					status: 500,
+					headers: {
+						'Kofra-MCP-Version': VERSION,
+						'Kofra-Request-Id': REQUEST_ID
+					}
+				});
+				canaryErrorBodyCancelled = tracked.cancelled;
+				return tracked.response;
+			}
+			return workerCall(request);
+		});
+
+		const canaryOutcome = settleOutcome(checkCanary(fixture, canaryTransport));
+		await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS);
+		const canaryResult = await canaryOutcome;
+		expect(canaryResult.ok).toBe(false);
+		if (!canaryResult.ok) {
+			expect(canaryResult.error).toBeInstanceOf(ReleaseError);
+			expect((canaryResult.error as Error).message).toBe('/mcp tools/call returned HTTP 500');
+		}
+		expect(whoamiCalls).toBe(2);
+		expect(canaryErrorBodyCancelled?.()).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
+
+		let semanticWhoamiCalls = 0;
+		const semanticTransport = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const request = new Request(input, init);
+			const isCanaryWhoami =
+				request.headers.get('Authorization') === `Bearer ${TOKEN}` &&
+				(await rpcMethod(request)) === 'tools/call:whoami';
+			if (isCanaryWhoami) {
+				semanticWhoamiCalls++;
+				if (semanticWhoamiCalls === 1) {
+					stagingApi(info);
+					return workerCall(request, EARLIER);
+				}
+				stagingApi({ ...info, workspace_id: 'ws_other' });
+			}
+			return workerCall(request);
+		});
+		const semanticOutcome = settleOutcome(checkCanary(fixture, semanticTransport));
+		await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS);
+		const semanticResult = await semanticOutcome;
+		expect(semanticResult.ok).toBe(false);
+		if (!semanticResult.ok) {
+			expect(semanticResult.error).toBeInstanceOf(ReleaseError);
+			expect((semanticResult.error as Error).message).toBe(
+				'The canary token belongs to another workspace'
+			);
+		}
+		expect(semanticWhoamiCalls).toBe(2);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	it('fails when the refusals come from an outage rather than auth or scope', async () => {
@@ -286,6 +576,203 @@ describe('release smoke', () => {
 		await expect(checkCanary({ ...fixture, token: '' }, bindingFetch)).rejects.toThrow(
 			'MCP_CANARY_TOKEN'
 		);
+	});
+});
+
+describe('versioned fetch', () => {
+	it('rejects invalid release versions and retry budgets before sending any request', () => {
+		const transport = vi.fn();
+		for (const bad of [
+			{ version: '', settle: undefined },
+			{ version: 'latest', settle: undefined },
+			{ version: VERSION, settle: { attempts: 0 } },
+			{ version: VERSION, settle: { attempts: -1 } },
+			{ version: VERSION, settle: { attempts: 1.5 } },
+			{ version: VERSION, settle: { attempts: Number.NaN } },
+			{ version: VERSION, settle: { attempts: Number.POSITIVE_INFINITY } },
+			{ version: VERSION, settle: { pauseMs: -1 } },
+			{ version: VERSION, settle: { pauseMs: Number.NaN } },
+			{ version: VERSION, settle: { pauseMs: Number.POSITIVE_INFINITY } },
+			{ version: VERSION, settle: { timeoutMs: 0 } },
+			{ version: VERSION, settle: { timeoutMs: -5 } },
+			{ version: VERSION, settle: { timeoutMs: Number.NaN } },
+			{ version: VERSION, settle: { timeoutMs: Number.POSITIVE_INFINITY } }
+		]) {
+			expect(() => versionedFetch(transport, bad.version, bad.settle)).toThrow(ReleaseError);
+		}
+		expect(transport).not.toHaveBeenCalled();
+	});
+
+	it('retries old same-commit and error responses on deterministic delays with a fresh signal per attempt', async () => {
+		vi.useFakeTimers({ now: NOW });
+		const signals: Array<AbortSignal | null | undefined> = [];
+		const cancelled: Array<() => boolean> = [];
+		const replies = [
+			trackedResponse('old same-commit ok', {
+				status: 200,
+				headers: { 'Kofra-MCP-Version': EARLIER, 'Kofra-Request-Id': REQUEST_ID }
+			}),
+			trackedResponse('old edge 500 without version', { status: 500 }),
+			trackedResponse('intended first reply', {
+				status: 200,
+				headers: { 'Kofra-MCP-Version': VERSION, 'Kofra-Request-Id': REQUEST_ID }
+			}),
+			trackedResponse('old second request reply', {
+				status: 200,
+				headers: { 'Kofra-MCP-Version': EARLIER, 'Kofra-Request-Id': REQUEST_ID }
+			}),
+			trackedResponse('intended second reply', {
+				status: 200,
+				headers: { 'Kofra-MCP-Version': VERSION, 'Kofra-Request-Id': REQUEST_ID }
+			})
+		];
+		const transport = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+			signals.push(init?.signal);
+			const next = replies.shift();
+			if (!next) throw new Error('Unexpected extra attempt');
+			cancelled.push(next.cancelled);
+			return next.response;
+		});
+
+		const edge = versionedFetch(transport, VERSION, { attempts: 3, pauseMs: DEFAULT_PAUSE_MS });
+		const first = settleOutcome(edge('https://mcp.kofra.app/llms.txt'));
+		await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS - 1);
+		expect(transport).toHaveBeenCalledTimes(1);
+		expect(cancelled[0]?.()).toBe(true);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(transport).toHaveBeenCalledTimes(2);
+		expect(cancelled[1]?.()).toBe(true);
+		await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS);
+		const firstResult = await first;
+		expect(firstResult.ok).toBe(true);
+		if (firstResult.ok) expect(await firstResult.value.text()).toBe('intended first reply');
+		expect(transport).toHaveBeenCalledTimes(3);
+		expect(vi.getTimerCount()).toBe(0);
+
+		const second = settleOutcome(edge('https://mcp.kofra.app/docs'));
+		await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS);
+		const secondResult = await second;
+		expect(secondResult.ok).toBe(true);
+		if (secondResult.ok) expect(await secondResult.value.text()).toBe('intended second reply');
+		expect(cancelled[3]?.()).toBe(true);
+		expect(transport).toHaveBeenCalledTimes(5);
+		expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+		expect(new Set(signals).size).toBe(5);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('exhausts default attempts on same-commit earlier responses without pausing after the last attempt', async () => {
+		vi.useFakeTimers({ now: NOW });
+		const cancelled: Array<() => boolean> = [];
+		const transport = vi.fn(async () => {
+			const next = trackedResponse('same-commit earlier answer', {
+				status: 200,
+				headers: { 'Kofra-MCP-Version': EARLIER, 'Kofra-Request-Id': REQUEST_ID }
+			});
+			cancelled.push(next.cancelled);
+			return next.response;
+		});
+
+		const edge = versionedFetch(transport, VERSION);
+		const outcome = settleOutcome(edge('https://mcp.kofra.app/mcp'));
+		await vi.advanceTimersByTimeAsync((DEFAULT_ATTEMPTS - 1) * DEFAULT_PAUSE_MS - 1);
+		expect(transport).toHaveBeenCalledTimes(DEFAULT_ATTEMPTS - 1);
+		await vi.advanceTimersByTimeAsync(1);
+		const result = await outcome;
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.error).toBeInstanceOf(ReleaseError);
+			expect((result.error as Error).message).toBe('A response came from another Worker version');
+		}
+		expect(transport).toHaveBeenCalledTimes(DEFAULT_ATTEMPTS);
+		expect(cancelled).toHaveLength(DEFAULT_ATTEMPTS);
+		expect(cancelled.every((wasCancelled) => wasCancelled())).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('fails immediately without retrying on intended-version errors, missing request IDs or transport throws', async () => {
+		vi.useFakeTimers({ now: NOW });
+
+		const missingIdCancelled: Array<() => boolean> = [];
+		const missingIdTransport = vi.fn(async () => {
+			const next =
+				missingIdCancelled.length === 0
+					? trackedResponse('old valid', {
+							status: 200,
+							headers: { 'Kofra-MCP-Version': EARLIER, 'Kofra-Request-Id': REQUEST_ID }
+						})
+					: trackedResponse('intended without id', {
+							status: 200,
+							headers: { 'Kofra-MCP-Version': VERSION }
+						});
+			missingIdCancelled.push(next.cancelled);
+			return next.response;
+		});
+		const missingIdOutcome = settleOutcome(
+			versionedFetch(missingIdTransport, VERSION)('https://mcp.kofra.app/mcp')
+		);
+		await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS);
+		const missingIdResult = await missingIdOutcome;
+		expect(missingIdResult.ok).toBe(false);
+		if (!missingIdResult.ok) {
+			expect(missingIdResult.error).toBeInstanceOf(ReleaseError);
+			expect((missingIdResult.error as Error).message).toBe(
+				'A release response had no valid Kofra-Request-Id'
+			);
+		}
+		expect(missingIdTransport).toHaveBeenCalledTimes(2);
+		expect(missingIdCancelled.every((wasCancelled) => wasCancelled())).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
+
+		const intended500Cancelled: Array<() => boolean> = [];
+		const intended500Transport = vi.fn(async () => {
+			const next =
+				intended500Cancelled.length === 0
+					? trackedResponse('old ok', {
+							status: 200,
+							headers: { 'Kofra-MCP-Version': EARLIER, 'Kofra-Request-Id': REQUEST_ID }
+						})
+					: trackedResponse('intended error', {
+							status: 500,
+							headers: { 'Kofra-MCP-Version': VERSION, 'Kofra-Request-Id': REQUEST_ID }
+						});
+			intended500Cancelled.push(next.cancelled);
+			return next.response;
+		});
+		const intended500Outcome = settleOutcome(
+			versionedFetch(intended500Transport, VERSION)('https://mcp.kofra.app/mcp')
+		);
+		await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS);
+		const intended500Result = await intended500Outcome;
+		expect(intended500Result.ok).toBe(true);
+		if (intended500Result.ok) {
+			expect(intended500Result.value.status).toBe(500);
+			expect(await intended500Result.value.text()).toBe('intended error');
+		}
+		expect(intended500Transport).toHaveBeenCalledTimes(2);
+		expect(intended500Cancelled[0]?.()).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
+
+		let timeoutCalls = 0;
+		const timeoutTransport = vi.fn(async () => {
+			timeoutCalls++;
+			if (timeoutCalls === 1) {
+				return new Response('old ok', {
+					status: 200,
+					headers: { 'Kofra-MCP-Version': EARLIER, 'Kofra-Request-Id': REQUEST_ID }
+				});
+			}
+			throw new DOMException('attempt timed out', 'TimeoutError');
+		});
+		const timeoutOutcome = settleOutcome(
+			versionedFetch(timeoutTransport, VERSION)('https://mcp.kofra.app/mcp')
+		);
+		await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS);
+		const timeoutResult = await timeoutOutcome;
+		expect(timeoutResult.ok).toBe(false);
+		if (!timeoutResult.ok) expect((timeoutResult.error as Error).name).toBe('TimeoutError');
+		expect(timeoutTransport).toHaveBeenCalledTimes(2);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });
 
@@ -381,6 +868,11 @@ describe('checker lifecycle', () => {
 	it.each([
 		['pass', null],
 		['wrong-version', 'no signed success proof: A response came from another Worker version'],
+		['mixed-intended-error', 'no signed success proof: /mcp tools/call returned HTTP 500'],
+		[
+			'mixed-missing-request-id',
+			'no signed success proof: A release response had no valid Kofra-Request-Id'
+		],
 		['binding-error', 'no signed success proof: The release checks failed unexpectedly'],
 		['noisy-reason', 'no signed success proof: first ::warning::injected x'],
 		['wrong-proof-version', 'no signed success proof'],
@@ -388,9 +880,16 @@ describe('checker lifecycle', () => {
 		['upload-uncertain', 'upload interrupted'],
 		['trigger-timeout', 'Private canary invocation timed out']
 	])('deletes the checker and reads back its absence after %s', async (scenario, expectedError) => {
+		const usesFakeRetryClock =
+			scenario === 'wrong-version' ||
+			scenario === 'mixed-intended-error' ||
+			scenario === 'mixed-missing-request-id';
+		if (usesFakeRetryClock) vi.useFakeTimers({ now: NOW });
 		stagingApi(info);
 		let bindings: Record<string, unknown> = {};
 		let uploaded = false;
+		let mixedWhoamiCalls = 0;
+		const firstStaleServed = Promise.withResolvers<void>();
 		const api = vi.fn(async (path: string, init?: { method?: string; body?: FormData }) => {
 			if (path.endsWith('/workers/subdomain')) return { subdomain: 'fixture' };
 			if (path === `${scriptPath}/settings`) return uploaded ? {} : null;
@@ -414,10 +913,43 @@ describe('checker lifecycle', () => {
 				text: TOKEN
 			});
 			bindings = Object.fromEntries(
-				metadata.bindings.map(({ name, text }: { name: string; text?: string }) => [name, text])
+				metadata.bindings.map(({ name: bindingName, text }: { name: string; text?: string }) => [
+					bindingName,
+					text
+				])
 			);
 			uploaded = true;
 			if (scenario === 'upload-uncertain') throw new Error('upload interrupted');
+		});
+		const mixedReleaseFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const request = new Request(input, init);
+			const isCanaryWhoami =
+				request.headers.get('Authorization') === `Bearer ${TOKEN}` &&
+				(await rpcMethod(request)) === 'tools/call:whoami';
+			if (isCanaryWhoami) {
+				mixedWhoamiCalls++;
+				if (mixedWhoamiCalls === 1) {
+					const response = await workerCall(request, EARLIER);
+					firstStaleServed.resolve();
+					return response;
+				}
+				if (scenario === 'mixed-missing-request-id') {
+					return new Response('{}', {
+						status: 200,
+						headers: { 'Kofra-MCP-Version': VERSION }
+					});
+				}
+				return new Response('intended worker error', {
+					status: 500,
+					headers: { 'Kofra-MCP-Version': VERSION, 'Kofra-Request-Id': REQUEST_ID }
+				});
+			}
+			return workerCall(request);
+		});
+		const wrongVersionFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const response = await bindingFetch(input, init);
+			firstStaleServed.resolve();
+			return response;
 		});
 		const fetchTrigger = vi.fn(async (input: string, init: RequestInit) => {
 			const request = new Request(input, init);
@@ -440,35 +972,54 @@ describe('checker lifecycle', () => {
 			const release =
 				scenario === 'binding-error'
 					? { fetch: () => Promise.reject(new Error(`upstream quoted ${TOKEN}`)) }
-					: { fetch: bindingFetch };
+					: scenario === 'mixed-intended-error' || scenario === 'mixed-missing-request-id'
+						? { fetch: mixedReleaseFetch }
+						: scenario === 'wrong-version'
+							? { fetch: wrongVersionFetch }
+							: { fetch: bindingFetch };
 			return checker.fetch(request, { ...bindings, RELEASE_WORKER: release });
 		});
-		// The Worker resends wrong-version answers; skip its default pauses between attempts.
-		if (scenario === 'wrong-version') {
-			vi.stubGlobal('setTimeout', (resume: () => void) => setImmediate(resume));
-			bindingFetch.mockClear();
-		}
-		const result = runChecker({
-			...fixture,
-			account,
-			name,
-			api,
-			worker: 'release-target',
-			compatibility_date: '2026-11-19',
-			fetch: fetchTrigger as typeof fetch,
-			waitMs: 0
-		});
-		if (expectedError) await expect(result).rejects.toThrow(expectedError);
-		else await expect(result).resolves.toBeUndefined();
-		// The reason is one printable line of at most 200 characters, naming no error detail.
-		const message = await result.then(
-			() => '',
-			(error: Error) => error.message
+		if (scenario === 'wrong-version') bindingFetch.mockClear();
+		const outcome = settleOutcome(
+			runChecker({
+				...fixture,
+				account,
+				name,
+				api,
+				worker: 'release-target',
+				compatibility_date: '2026-11-19',
+				fetch: fetchTrigger as typeof fetch,
+				waitMs: 0
+			})
 		);
+		if (scenario === 'wrong-version') {
+			await firstStaleServed.promise;
+			await vi.advanceTimersByTimeAsync((DEFAULT_ATTEMPTS - 1) * DEFAULT_PAUSE_MS - 1);
+			expect(bindingFetch).toHaveBeenCalledTimes(DEFAULT_ATTEMPTS - 1);
+			await vi.advanceTimersByTimeAsync(1);
+		} else if (scenario === 'mixed-intended-error' || scenario === 'mixed-missing-request-id') {
+			await firstStaleServed.promise;
+			await vi.advanceTimersByTimeAsync(DEFAULT_PAUSE_MS);
+		}
+		const settled = await outcome;
+		if (expectedError) {
+			expect(settled.ok).toBe(false);
+			if (!settled.ok) expect((settled.error as Error).message).toContain(expectedError);
+		} else {
+			expect(settled).toEqual({ ok: true, value: undefined });
+		}
+		const message = settled.ok ? '' : (settled.error as Error).message;
 		expect(message).toMatch(/^[\x20-\x7e]*$/);
 		expect(message).not.toContain(TOKEN);
 		expect(message.length).toBeLessThanOrEqual(260);
-		if (scenario === 'wrong-version') expect(bindingFetch).toHaveBeenCalledTimes(30);
+		if (scenario === 'wrong-version') {
+			expect(bindingFetch).toHaveBeenCalledTimes(DEFAULT_ATTEMPTS);
+			expect(vi.getTimerCount()).toBe(0);
+		}
+		if (scenario === 'mixed-intended-error' || scenario === 'mixed-missing-request-id') {
+			expect(mixedWhoamiCalls).toBe(2);
+			expect(vi.getTimerCount()).toBe(0);
+		}
 		if (scenario === 'trigger-timeout') expect(fetchTrigger).toHaveBeenCalledTimes(1);
 		expect(api.mock.calls.slice(-2)).toEqual([
 			[scriptPath, { method: 'DELETE', allowMissingWorker: true }],
