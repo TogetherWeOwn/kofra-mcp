@@ -1,8 +1,13 @@
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { Core, KofraError, type CallOptions } from '../content/sdk/core.ts';
-import { resources } from '../content/sdk/operations.ts';
 import { errorsByCode } from './content';
+import {
+	count,
+	createKofraApi,
+	KofraError,
+	serializeExactJson,
+	type CallOptions
+} from './kofra-api';
 import { stripControls } from './sanitize';
 import { cacheToolSchema } from './tool-schema';
 
@@ -78,7 +83,6 @@ const DELETE = {
 
 const bucketName = z.string().regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
 const keyId = z.string().regex(/^[A-Z0-9]{16,128}$/);
-const count = z.int64().nonnegative();
 const timestamp = z.iso.datetime({ offset: true });
 const date = z.iso.date().refine((value) => value >= '0001-01-01');
 const opaqueCursor = z
@@ -267,56 +271,6 @@ function errorText(error: unknown, operation: 'read' | 'write', retryAfter?: num
 	return 'Kofra API did not complete the request. Check the current state before retrying a write.';
 }
 
-type Fields<T> = T extends readonly (infer Item)[]
-	? Fields<Item>
-	: T extends object
-		? { [K in keyof T]-?: Fields<NonNullable<T[K]>> }
-		: 'value';
-type SameFields<A, B> = [Fields<A>] extends [Fields<B>]
-	? [Fields<B>] extends [Fields<A>]
-		? true
-		: false
-	: false;
-type Matching<Output extends z.ZodType, Response> =
-	SameFields<z.output<Output>, Response> extends true
-		? unknown
-		: { 'Output fields differ from the Kofra API response': Fields<Response> };
-
-function parse<Output extends z.ZodType, Response>(
-	output: Output & Matching<Output, Response>,
-	response: Response
-): z.output<Output> {
-	return z.parse<Output>(output, response);
-}
-
-// JSON.parse has already checked the token's syntax. Shift the decimal point
-// on the source digits so neither rounding nor underflow can hide a fraction.
-function exactInteger(source: string): bigint | undefined {
-	const [mantissa = '', exponent = '0'] = source.split(/[eE]/);
-	const [whole = '', fraction = ''] = mantissa.split('.');
-	const digits = whole + fraction;
-	const first = digits.search(/[1-9]/);
-	if (first === -1) return 0n;
-	if (digits.startsWith('-')) return undefined;
-
-	const end = whole.length + Number(exponent);
-	const width = end - first;
-	if (width < 1 || width > 19 || /[1-9]/.test(digits.slice(end))) return undefined;
-	return BigInt(digits.slice(first, end).padEnd(width, '0'));
-}
-
-function reviveInteger(_field: string, value: unknown, context?: { source?: string }) {
-	if (typeof value !== 'number') return value;
-	return context?.source && exactInteger(context.source);
-}
-
-type Exact<T> = T extends number ? bigint : T extends object ? { [K in keyof T]: Exact<T[K]> } : T;
-
-function serializeInteger(_field: string, value: unknown) {
-	if (typeof value !== 'bigint') return value;
-	return (JSON as JSON & { rawJSON(value: string): unknown }).rawJSON(value.toString());
-}
-
 function callOptions(signal: AbortSignal, idempotencyKey?: string) {
 	return { signal: AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]), idempotencyKey };
 }
@@ -338,28 +292,9 @@ export function registerManagementTools(
 		}
 		return response;
 	};
-	const config = { token, baseUrl: origin, maxRetries: 0, fetch };
-	const api = resources(new Core(config));
-	const verifyToken = (options: CallOptions) => api.tokens.verify({}, options);
-
-	// The SDK parses counters as JavaScript numbers, which round above 2^53 - 1.
-	// Parse the response body again to keep every digit.
-	async function exact<Reply>(
-		call: (sdk: ReturnType<typeof resources>) => Promise<Reply>
-	): Promise<Exact<Reply>> {
-		let original: Response | undefined;
-		const core = new Core({
-			...config,
-			async fetch(input, init) {
-				const response = await fetch(input, init);
-				if (response.ok) original = response.clone();
-				return response;
-			}
-		});
-		await call(resources(core));
-		if (!original) throw new Error('Missing API response');
-		return JSON.parse(await original.text(), reviveInteger);
-	}
+	const api = createKofraApi({ token, baseUrl: origin, fetch });
+	const verifyToken = (options: CallOptions) =>
+		api.call((sdk) => sdk.tokens.verify({}, options)).parse(tokenInfo);
 
 	async function run(
 		operation: 'read' | 'write',
@@ -369,7 +304,7 @@ export function registerManagementTools(
 	): Promise<CallToolResult> {
 		const options = callOptions(signal, idempotencyKey);
 		try {
-			const text = JSON.stringify(await call(options), serializeInteger);
+			const text = serializeExactJson(await call(options));
 			if (text.includes(token)) return safeError(undefined, operation);
 			return { content: [{ type: 'text', text }] };
 		} catch (error) {
@@ -380,7 +315,7 @@ export function registerManagementTools(
 	async function keyHandoff(signal: AbortSignal, action: string): Promise<CallToolResult> {
 		const options = callOptions(signal);
 		try {
-			const info = parse(tokenInfo, await verifyToken(options));
+			const info = await verifyToken(options);
 			if (!info.scopes.includes('keys:write'))
 				return fail('insufficient_scope: This action requires keys:write.');
 			return fail(action);
@@ -397,8 +332,8 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(args, { mcpReq }) =>
-			run('read', mcpReq.signal, async (options) =>
-				parse(bucketPage, await exact((sdk) => sdk.buckets.list(args, options)))
+			run('read', mcpReq.signal, (options) =>
+				api.call((sdk) => sdk.buckets.list(args, options)).parse(bucketPage)
 			)
 	);
 
@@ -410,8 +345,8 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(args, { mcpReq }) =>
-			run('read', mcpReq.signal, async (options) =>
-				parse(bucket, await exact((sdk) => sdk.buckets.get(args, options)))
+			run('read', mcpReq.signal, (options) =>
+				api.call((sdk) => sdk.buckets.get(args, options)).parse(bucket)
 			)
 	);
 
@@ -426,8 +361,8 @@ export function registerManagementTools(
 			run(
 				'write',
 				mcpReq.signal,
-				async (options) =>
-					parse(bucket, await exact((sdk) => sdk.buckets.create({ body: { name } }, options))),
+				(options) =>
+					api.call((sdk) => sdk.buckets.create({ body: { name } }, options)).parse(bucket),
 				idempotency_key
 			)
 	);
@@ -446,8 +381,7 @@ export function registerManagementTools(
 				'write',
 				mcpReq.signal,
 				async (options) => {
-					const result = await api.buckets.delete({ bucket }, options);
-					if (result !== undefined) throw new Error('Expected an empty deletion response');
+					await api.empty((sdk) => sdk.buckets.delete({ bucket }, options));
 					return { deleted: true, bucket };
 				},
 				idempotency_key
@@ -464,8 +398,8 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(args, { mcpReq }) =>
-			run('read', mcpReq.signal, async (options) =>
-				parse(keyPage, await api.keys.list(args, options))
+			run('read', mcpReq.signal, (options) =>
+				api.call((sdk) => sdk.keys.list(args, options)).parse(keyPage)
 			)
 	);
 
@@ -513,8 +447,7 @@ export function registerManagementTools(
 				'write',
 				mcpReq.signal,
 				async (options) => {
-					const result = await api.keys.revoke({ key_id }, options);
-					if (result !== undefined) throw new Error('Expected an empty revocation response');
+					await api.empty((sdk) => sdk.keys.revoke({ key_id }, options));
 					return { revoked: true, key_id };
 				},
 				idempotency_key
@@ -531,8 +464,8 @@ export function registerManagementTools(
 			annotations: READ
 		},
 		(_args, { mcpReq }) =>
-			run('read', mcpReq.signal, async (options) =>
-				parse(currentUsage, await exact((sdk) => sdk.usage.get({}, options)))
+			run('read', mcpReq.signal, (options) =>
+				api.call((sdk) => sdk.usage.get({}, options)).parse(currentUsage)
 			)
 	);
 
@@ -553,10 +486,9 @@ export function registerManagementTools(
 			// range-sized page has reached the end date even if some days are missing.
 			const pageLimit = rangeDays < (limit ?? DEFAULT_USAGE_PAGE_SIZE) ? rangeDays : limit;
 			return run('read', mcpReq.signal, async (options) => {
-				const response = parse(
-					usagePage,
-					await exact((sdk) => sdk.usage.days({ after, limit: pageLimit, cursor }, options))
-				);
+				const response = await api
+					.call((sdk) => sdk.usage.days({ after, limit: pageLimit, cursor }, options))
+					.parse(usagePage);
 				return {
 					data: response.data.filter(({ day }) => day >= start_date && day <= end_date),
 					next_cursor: response.data.some(({ day }) => day >= end_date)
@@ -575,7 +507,6 @@ export function registerManagementTools(
 			inputSchema: emptyInput,
 			annotations: READ
 		},
-		(_args, { mcpReq }) =>
-			run('read', mcpReq.signal, async (options) => parse(tokenInfo, await verifyToken(options)))
+		(_args, { mcpReq }) => run('read', mcpReq.signal, (options) => verifyToken(options))
 	);
 }

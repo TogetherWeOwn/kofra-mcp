@@ -54,6 +54,7 @@ Last checked against `db720adb0aa0d20aee4026a124df8e301d0022b1`.
 - [Client](../../../test/helpers.ts) `connect` and `call` drive [Worker](../../../src/app.ts) `handler.fetch` and `route`.
 - [Server](../../../src/server.ts) `createServer` passes the workspace to `registerManagementTools`.
 - [Management](../../../src/management.ts) covers `apiOrigin`, `bearerToken`, `parseToken`, both delete handlers, `callOptions`, `run`, `boundedApiResponse` and `safeError`.
+- [API client](../../../src/kofra-api.ts) `createKofraApi` `empty` routes both deletes through `Core`.
 - [SDK operations](../../../content/sdk/operations.ts) `BucketsApi.delete` and `KeysApi.revoke` use [Core.call](../../../content/sdk/core.ts).
 - [Private transport](../../../src/private-api.ts) `privateApi` and `openCall` bind the request to its RPC target.
 
