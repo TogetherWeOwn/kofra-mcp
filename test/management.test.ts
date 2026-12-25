@@ -536,6 +536,34 @@ describe('management tool execution', () => {
 		}
 	});
 
+	it('says a repeated revoke already took effect instead of offering another key', async () => {
+		const active = new Set([KEY, `${KEY.slice(0, -1)}C`]);
+		upstream((request) => {
+			const id = new URL(request.url).pathname.split('/').at(-1) ?? '';
+			if (!active.delete(id)) return problem(404, 'key_not_found');
+			throw new TypeError('connection lost after the revoke');
+		});
+		const client = await connect('modern', AUTH);
+		const revoke = async () => {
+			const result = await client.callTool({
+				name: 'key_revoke',
+				arguments: { key_id: KEY, confirm: true }
+			});
+			expect(result.isError).toBe(true);
+			return (result.content as { text: string }[])[0]?.text ?? '';
+		};
+		try {
+			expect(await revoke()).toContain('Check the current state before retrying a write.');
+			expect(active).not.toContain(KEY);
+			const repeated = await revoke();
+			expect(repeated).toMatch(/^key_not_found: .* the key is already revoked\./);
+			expect(repeated).toContain('Do not revoke a different key unless the user approves it.');
+			expect(repeated).not.toContain('use one of the returned IDs');
+		} finally {
+			await client.close();
+		}
+	});
+
 	it('reads current usage in one scoped GET and preserves reported limits, nulls and zero', async () => {
 		const snapshot = {
 			...USAGE,
