@@ -10,7 +10,7 @@ import { content, errorsByCode, pagesBySlug } from './content';
 import { registerManagementTools } from './management';
 import { capUtf8, stripControls } from './sanitize';
 import { search } from './search';
-import { cacheToolSchema } from './tool-schema';
+import { cacheToolSchema, registerTool } from './tool-schema';
 
 const SERVER_NAME = 'kofra-docs';
 const SERVER_VERSION = '0.1.0';
@@ -214,7 +214,8 @@ export function createServer(workspace?: {
 		}
 	);
 
-	server.registerTool(
+	registerTool(
+		server,
 		'docs_search',
 		{
 			title: 'Search the Kofra documentation',
@@ -251,7 +252,8 @@ export function createServer(workspace?: {
 		}
 	);
 
-	server.registerTool(
+	registerTool(
+		server,
 		'docs_read',
 		{
 			title: 'Read a Kofra documentation page',
