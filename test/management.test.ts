@@ -536,33 +536,44 @@ describe('management tool execution', () => {
 		}
 	});
 
-	it('says a repeated revoke already took effect instead of offering another key', async () => {
-		const active = new Set([KEY, `${KEY.slice(0, -1)}C`]);
-		upstream((request) => {
-			const id = new URL(request.url).pathname.split('/').at(-1) ?? '';
-			if (!active.delete(id)) return problem(404, 'key_not_found');
-			throw new TypeError('connection lost after the revoke');
-		});
-		const client = await connect('modern', AUTH);
-		const revoke = async () => {
-			const result = await client.callTool({
-				name: 'key_revoke',
-				arguments: { key_id: KEY, confirm: true }
+	it.each([
+		['the intended ID', KEY, []],
+		['a mistyped ID', `${KEY.slice(0, -1)}1`, [KEY]]
+	])(
+		'explains a repeated revoke of %s without offering another key',
+		async (_case, keyId, stillActive) => {
+			const other = `${KEY.slice(0, -1)}C`;
+			const active = new Set([KEY, other]);
+			const requests = upstream((request) => {
+				const revoked = active.delete(new URL(request.url).pathname.split('/').at(-1) ?? '');
+				if (requests.length === 1) throw new TypeError('connection lost before the answer');
+				return revoked ? new Response(null, { status: 204 }) : problem(404, 'key_not_found');
 			});
-			expect(result.isError).toBe(true);
-			return (result.content as { text: string }[])[0]?.text ?? '';
-		};
-		try {
-			expect(await revoke()).toContain('Check the current state before retrying a write.');
-			expect(active).not.toContain(KEY);
-			const repeated = await revoke();
-			expect(repeated).toMatch(/^key_not_found: .* the key is already revoked\./);
-			expect(repeated).toContain('Do not revoke a different key unless the user approves it.');
-			expect(repeated).not.toContain('use one of the returned IDs');
-		} finally {
-			await client.close();
+			const client = await connect('modern', AUTH);
+			const revoke = async () => {
+				const result = await client.callTool({
+					name: 'key_revoke',
+					arguments: { key_id: keyId, confirm: true }
+				});
+				expect(result.isError).toBe(true);
+				return (result.content as { text: string }[])[0]?.text ?? '';
+			};
+			try {
+				expect(await revoke()).toContain('Check the current state before retrying a write.');
+				const repeated = await revoke();
+				expect([...active]).toEqual([...stillActive, other]);
+				expect(repeated).toMatch(/^key_not_found: .* No active key has this ID\./);
+				expect(repeated).toContain(
+					'If this is the exact ID of a key in this workspace and you repeated a key_revoke that gave no clear result, the key is already revoked.'
+				);
+				expect(repeated).toContain('the key you meant may still be active.');
+				expect(repeated).toContain('Do not revoke a different key unless the user approves it.');
+				expect(repeated).not.toContain('use one of the returned IDs');
+			} finally {
+				await client.close();
+			}
 		}
-	});
+	);
 
 	it('reads current usage in one scoped GET and preserves reported limits, nulls and zero', async () => {
 		const snapshot = {

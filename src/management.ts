@@ -221,9 +221,10 @@ const BILLING_NEXT_STEP: ReadonlyMap<string, string> = new Map([
 ]);
 
 // Here only key_revoke can answer this code. The catalogue hint says to use a
-// listed ID, which after a repeated revoke belongs to a key still in use.
+// listed ID, which after a repeated revoke belongs to a key still in use. Kofra
+// answers the same for a revoked key, a mistyped ID and another workspace's key.
 const KEY_NOT_FOUND_HINT =
-	'No active key has this ID. If you repeated a key_revoke that gave no clear result, the key is already revoked. Otherwise check the ID with keys_list. Do not revoke a different key unless the user approves it.';
+	'No active key has this ID. If this is the exact ID of a key in this workspace and you repeated a key_revoke that gave no clear result, the key is already revoked. If the ID is mistyped or the key is in another workspace, the key you meant may still be active. Confirm with keys_list and whoami. Do not revoke a different key unless the user approves it.';
 
 // Kofra request IDs: "req_" and 26 lowercase Crockford base32 characters.
 const REQUEST_ID = /^req_[0-9a-hjkmnp-tv-z]{26}$/;
