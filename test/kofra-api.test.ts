@@ -6,6 +6,13 @@ const TOKEN = 'mock-kofra-api-token-1';
 const BASE = 'https://api.kofra.app';
 const DATE = '2026-11-19T10:00:00Z';
 
+const bucketSchema = z.object({
+	name: z.string(),
+	created_at: z.string(),
+	stored_bytes: count,
+	object_count: count
+});
+
 const bucketUsagePage = z.object({
 	data: z.array(
 		z.object({
@@ -17,11 +24,6 @@ const bucketUsagePage = z.object({
 	),
 	next_cursor: z.string().nullable()
 });
-
-const skippedBucketUsage = async (): Promise<{
-	data: { bucket: string; stored_bytes: number; object_count: number; as_of: string }[];
-	next_cursor: string | null;
-}> => ({ data: [], next_cursor: null });
 
 function client(reply: (request: Request) => Response) {
 	return createKofraApi({
@@ -57,16 +59,21 @@ describe('exact Kofra API boundary', () => {
 		);
 	});
 
-	it('strips unknown fractional fields while rejecting malformed optional counters', async () => {
-		const optionalCounter = z.object({ extra_bytes: count.optional() });
-		const malformed = client(() => new Response('{"extra_bytes":9007199254740990.5}'));
+	it('strips unknown fractional fields while preserving malformed counters for rejection', async () => {
+		const defaultedBucket = z.object({
+			name: z.string(),
+			created_at: z.string(),
+			stored_bytes: count.default(count.parse(0n)),
+			object_count: count
+		});
+		const malformed = client(
+			() =>
+				new Response(
+					`{"name":"backups","created_at":"${DATE}","stored_bytes":9007199254740990.5,"object_count":0}`
+				)
+		);
 		await expect(
-			malformed
-				.call(async (sdk): Promise<{ extra_bytes?: number }> => {
-					await sdk.tokens.verify();
-					return {};
-				})
-				.parse(optionalCounter)
+			malformed.call((sdk) => sdk.buckets.get({ bucket: 'backups' })).parse(defaultedBucket)
 		).rejects.toThrow();
 
 		const withUnknownFloat = client(
@@ -94,7 +101,7 @@ describe('exact Kofra API boundary', () => {
 		).rejects.toThrow('Expected an empty API response');
 	});
 
-	it('surfaces KofraError on non-2xx responses and rejects missing or duplicate requests', async () => {
+	it('surfaces KofraError, executes only the returned call, and rejects forged descriptors', async () => {
 		const denied = client(() =>
 			Response.json({ code: 'insufficient_scope', status: 403 }, { status: 403 })
 		);
@@ -102,18 +109,24 @@ describe('exact Kofra API boundary', () => {
 			denied.call((sdk) => sdk.usage.buckets()).parse(bucketUsagePage)
 		).rejects.toBeInstanceOf(KofraError);
 
-		const api = client(() => Response.json({ data: [], next_cursor: null }));
-		await expect(api.call(skippedBucketUsage).parse(bucketUsagePage)).rejects.toThrow(
-			'Missing API response'
-		);
+		const urls: string[] = [];
+		const bucketJson = `{"name":"backups","created_at":"${DATE}","stored_bytes":9007199254740993,"object_count":1}`;
+		const api = client((request) => {
+			urls.push(request.url);
+			return new Response(bucketJson);
+		});
+		const parsed = await api
+			.call((sdk) => {
+				sdk.usage.buckets();
+				return sdk.buckets.get({ bucket: 'backups' });
+			})
+			.parse(bucketSchema);
+		expect(serializeExactJson(parsed)).toBe(bucketJson);
+		expect(urls).toEqual([`${BASE}/v1/buckets/backups`]);
+
 		await expect(
-			api
-				.call(async (sdk) => {
-					await sdk.usage.buckets();
-					return sdk.usage.buckets();
-				})
-				.parse(bucketUsagePage)
-		).rejects.toThrow('Expected one API response');
+			api.call((sdk) => ({}) as ReturnType<typeof sdk.buckets.get>).parse(bucketSchema)
+		).rejects.toThrow('Expected a Kofra SDK call');
 	});
 });
 
@@ -195,6 +208,45 @@ function rejectsCounterBypassesAtCompileTime(api: ReturnType<typeof createKofraA
 			.nullable(),
 		created_at: z.string()
 	});
+	const nonNullableOverLimit = z.object({
+		as_of: z.string(),
+		stored_bytes: count,
+		object_count: count,
+		storage_limit_bytes: count.nullable(),
+		over_limit: z.object({ since: z.string(), deadline_at: z.string().nullable() }),
+		upload_24h: z.object({
+			limit_bytes: count.nullable(),
+			used_bytes: count,
+			remaining_bytes: count.nullable(),
+			resets_at: z.string()
+		}),
+		downloads: z.object({
+			period_start: z.string(),
+			allowance_bytes: count.nullable(),
+			used_bytes: count,
+			over_bytes: count
+		}),
+		open_uploads: z.object({ count, limit: count })
+	});
+	const nullableTokenExpiry = z.object({
+		id: z.string(),
+		workspace_id: z.string(),
+		scopes: z.array(z.string()),
+		buckets: z.array(z.string()).nullable(),
+		allowed_ips: z.array(z.string()).nullable(),
+		agent: z.boolean(),
+		expires_at: z.string().nullable()
+	});
+	const daysOnly = z.array(
+		z.object({
+			day: z.string(),
+			status: z.enum(['provisional', 'final', 'under_review']),
+			peak_stored_bytes: count,
+			uploaded_bytes: count,
+			downloaded_bytes: count,
+			requests_approx: count
+		})
+	);
 
 	return [
 		// @ts-expect-error -- numeric counters must use count, not z.number()
@@ -213,6 +265,16 @@ function rejectsCounterBypassesAtCompileTime(api: ReturnType<typeof createKofraA
 		() => api.call((sdk) => sdk.buckets.get({ bucket: 'backups' })).parse(nullableRequiredCounter),
 		// @ts-expect-error -- nullable API counters must preserve nullability
 		() => api.call((sdk) => sdk.account.get()).parse(nonNullableLimit),
+		// @ts-expect-error -- nullable containers must preserve nullability
+		() => api.call((sdk) => sdk.usage.get({})).parse(nonNullableOverLimit),
+		// @ts-expect-error -- non-nullable non-counter fields cannot be declared nullable
+		() => api.call((sdk) => sdk.tokens.verify({})).parse(nullableTokenExpiry),
+		// @ts-expect-error -- callbacks cannot await or transform the SDK reply
+		() => api.call(async (sdk) => (await sdk.usage.days({})).data).parse(daysOnly),
+		// @ts-expect-error -- callbacks must return a PendingCall directly, not a Promise
+		() => api.call(async (sdk) => sdk.buckets.get({ bucket: 'backups' })).parse(bucketSchema),
+		// @ts-expect-error -- callbacks cannot return synthesized objects instead of an SDK call
+		() => api.call(() => ({ data: [], next_cursor: null })).parse(bucketUsagePage),
 		// @ts-expect-error -- JSON endpoints cannot bypass exact parsing through api.empty
 		() => api.empty((sdk) => sdk.usage.buckets())
 	];

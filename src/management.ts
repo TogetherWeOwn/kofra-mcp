@@ -177,7 +177,7 @@ const tokenInfo = z.object({
 		.max(32)
 		.nullable(),
 	agent: z.boolean(),
-	expires_at: timestamp.nullable()
+	expires_at: timestamp
 });
 
 const createKeyInput = cacheToolSchema(
