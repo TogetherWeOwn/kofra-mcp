@@ -295,7 +295,7 @@ function assertFailureReply({ caught, checkerReply }, expectedReason, forbidden)
 	assertNoLeak(checkerReply.body, forbidden);
 
 	assert.ok(caught instanceof ReleaseError);
-	assert.equal(caught.message, `${PROOF_PREFIX}: ${expectedReason}`);
+	assert.equal(caught.message, `${PROOF_PREFIX}: ${expectedReason} (HTTP 500)`);
 	assertNoLeak(caught.message, forbidden);
 }
 
