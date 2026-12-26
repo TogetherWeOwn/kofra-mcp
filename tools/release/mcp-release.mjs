@@ -305,22 +305,25 @@ export async function smokePublic(
 	fetch = globalThis.fetch
 ) {
 	const edge = versionedFetch(fetch, version, settle);
-	const request = (path, init = {}, send = fetch) =>
-		send(new URL(path, base), {
+	const probeIndex = () =>
+		fetch(new URL('/', base), {
 			redirect: 'manual',
 			signal: AbortSignal.timeout(15_000),
+			headers: { 'Cache-Control': 'no-cache' }
+		});
+	const get = (path, init = {}) =>
+		edge(new URL(path, base), {
+			redirect: 'manual',
 			...init,
 			headers: { 'Cache-Control': 'no-cache', ...init.headers }
 		});
-
-	const get = (path, init) => request(path, init, edge);
 
 	// A new Custom Domain needs a few minutes for DNS and its certificate, and an earlier
 	// version can answer for a few seconds after an upload.
 	const deadline = Date.now() + waitMs;
 	for (;;) {
 		try {
-			const index = await request('/');
+			const index = await probeIndex();
 			const ready = index.status === 200 && fromRelease(index, version);
 			const text = await readCapped(index);
 			if (ready && text.includes('Workspace MCP: /mcp')) break;

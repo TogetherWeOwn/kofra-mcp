@@ -2,6 +2,7 @@ export const DOCS_TOOLS = ['docs_search', 'docs_read'];
 const CANARY_SCOPES = ['buckets:read', 'usage:read'];
 const DAY_MS = 86_400_000;
 const MAX_SMOKE_BYTES = 1_000_000;
+const MAX_TIMER_MS = 2_147_483_647;
 const VERSION_HEADER = 'Kofra-MCP-Version';
 export const VERSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CANARY_MIN_LIFETIME_MS = 14 * DAY_MS;
@@ -10,6 +11,12 @@ export class ReleaseError extends Error {}
 
 export function check(condition, message) {
 	if (!condition) throw new ReleaseError(message);
+}
+
+function cancelBody(response) {
+	try {
+		Promise.resolve(response.body?.cancel()).catch(() => {});
+	} catch {}
 }
 
 export async function readCapped(response) {
@@ -104,7 +111,10 @@ export function mcpClient(base, route, fetch, authorization) {
 			body: JSON.stringify(message),
 			redirect: 'manual'
 		});
-		check(response.ok, `${route} ${method} returned HTTP ${response.status}`);
+		if (!response.ok) {
+			cancelBody(response);
+			throw new ReleaseError(`${route} ${method} returned HTTP ${response.status}`);
+		}
 		session = response.headers.get('Mcp-Session-Id') ?? session;
 		if (notify) {
 			await response.body?.cancel();
@@ -155,17 +165,29 @@ export function versionedFetch(
 	{ attempts = 30, pauseMs = 2_000, timeoutMs = 20_000 } = {}
 ) {
 	check(VERSION_ID.test(version), 'RELEASE_VERSION is missing or invalid');
+	check(
+		Number.isSafeInteger(attempts) && attempts >= 1,
+		'Retry attempts must be a positive integer'
+	);
+	check(
+		Number.isInteger(pauseMs) && pauseMs >= 0 && pauseMs <= MAX_TIMER_MS,
+		`Retry pause must be an integer between 0 and ${MAX_TIMER_MS}`
+	);
+	check(
+		Number.isInteger(timeoutMs) && timeoutMs >= 1 && timeoutMs <= MAX_TIMER_MS,
+		`Retry timeout must be an integer between 1 and ${MAX_TIMER_MS}`
+	);
 	return async (input, init = {}) => {
 		for (let attempt = 1; ; attempt++) {
 			const response = await fetch(input, { ...init, signal: AbortSignal.timeout(timeoutMs) });
 			if (fromRelease(response, version)) {
 				if (!VERSION_ID.test(response.headers.get('Kofra-Request-Id') ?? '')) {
-					await response.body?.cancel();
+					cancelBody(response);
 					throw new ReleaseError('A release response had no valid Kofra-Request-Id');
 				}
 				return response;
 			}
-			await response.body?.cancel();
+			cancelBody(response);
 			check(attempt < attempts, 'A response came from another Worker version');
 			await new Promise((resolve) => setTimeout(resolve, pauseMs));
 		}
