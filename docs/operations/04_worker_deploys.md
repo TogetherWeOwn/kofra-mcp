@@ -13,6 +13,12 @@ A temporary checker Worker runs the workspace canary through a private service b
 Worker. Its short-lived `workers.dev` trigger takes a signed assertion and returns a signed success proof.
 A failed canary returns the failed check's fixed message instead, which the deploy log prints. Any other
 error returns a generic message, so the log never quotes an API reply or the fixture bearer.
+The log adds the HTTP status, plus the `cf-ray` value and Cloudflare error code when the reply has them, and
+never page markup. The trigger call asks for Cloudflare's
+[JSON error format](https://developers.cloudflare.com/fundamentals/reference/error-responses/), and only that format names a code. The
+release waits up to 90 seconds for the trigger to start serving: it calls again after a network error, a 404,
+or a 503 with [Cloudflare error 1105](https://developers.cloudflare.com/workers/observability/errors/#error-1105-temporarily-unavailable).
+Any other reply without the signed proof fails the deploy at once.
 The fixture bearer is a checker Worker secret. The canary verifies the empty fixture workspace's identity,
 reads buckets and usage with the `buckets:read` and `usage:read` scopes, and checks that invalid credentials
 and out-of-scope reads are refused. Rotate the fixture token more than 14 days before expiry. Both probe

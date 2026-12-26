@@ -16,13 +16,53 @@ const CHECKER_NAME = /^ts-kofra-mcp-releasecanary-checker-[0-9a-f]{24}$/;
 const MODULES = ['canary-worker.mjs', 'smoke-checks.mjs'];
 const CHECKER_WINDOW_MS = 5 * 60_000;
 
-// Keep one short printable line so a reason cannot add lines or commands to the CI log.
-async function failureReason(response) {
-	const line = (await readCapped(response))
+// Cloudflare sends its own errors in this format when a request asks for it, and as HTML otherwise.
+// https://developers.cloudflare.com/fundamentals/reference/error-responses/
+const PROBLEM_TYPE = 'application/problem+json';
+const READ_MS = 5_000;
+
+// An unfinished body must not use up the startup wait. Always leave a second, because a failed check can
+// take longer than that wait to report its reason.
+function readReply(response, remainingMs) {
+	const signal = AbortSignal.timeout(Math.max(1_000, Math.min(READ_MS, remainingMs)));
+	const body = response.body?.pipeThrough(new TransformStream(), { signal });
+	return readCapped(new Response(body, { headers: response.headers })).catch(() => '');
+}
+
+function cloudflareErrorCode(body) {
+	try {
+		const problem = JSON.parse(body);
+		return problem.cloudflare_error === true && Number.isInteger(problem.error_code)
+			? problem.error_code
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+// CI prints this in a public log. Quote only plain text, as one short printable line, so a reply cannot
+// add lines, commands or page markup to the log.
+async function describeReply(response, remainingMs) {
+	const body = await readReply(response, remainingMs);
+	const type = response.headers.get('Content-Type')?.split(';')[0];
+	const code = type === PROBLEM_TYPE ? cloudflareErrorCode(body) : undefined;
+	const line = body
 		.replace(/[^\x20-\x7e]+/g, ' ')
 		.trim()
-		.slice(0, 200);
-	return line ? `: ${line}` : '';
+		.slice(0, 120);
+	const quotable = line && type === 'text/plain' && !/[<>]/.test(line);
+	const ray = /^[0-9a-f]{16}(?:-[A-Z]{3})?$/.exec(response.headers.get('cf-ray') ?? '')?.[0];
+	const facts = [`HTTP ${response.status}`];
+	if (ray) facts.push(`cf-ray ${ray}`);
+	if (code) facts.push(`Cloudflare error ${code}`);
+	return { code, reason: quotable ? `: ${line}` : '', facts: ` (${facts.join(', ')})` };
+}
+
+// Cloudflare answers a new workers.dev address with 404 until it propagates, and with 503 and error 1105
+// when the Worker has not finished loading. The checker reports a failed check as 500, never as either.
+// https://developers.cloudflare.com/workers/observability/errors/#error-pages-generated-by-workers
+function isStarting(status, code) {
+	return status === 404 || (status === 503 && code === 1105);
 }
 
 export function newCheckerName() {
@@ -120,7 +160,7 @@ export async function runChecker({
 		for (;;) {
 			const response = await fetch(url, {
 				method: 'POST',
-				headers: { [TRIGGER_HEADER]: trigger },
+				headers: { Accept: PROBLEM_TYPE, [TRIGGER_HEADER]: trigger },
 				redirect: 'manual',
 				signal: AbortSignal.timeout(100_000)
 			}).catch((error) => {
@@ -128,17 +168,18 @@ export async function runChecker({
 					throw new ReleaseError('Private canary invocation timed out');
 				return undefined;
 			});
-			if (response && response.status !== 404) {
-				const signed = response.status === 204 && response.headers.get(PROOF_HEADER) === proof;
-				if (!signed)
-					throw new ReleaseError(
-						`Private canary failed or returned no signed success proof${await failureReason(response)}`
-					);
+			if (response?.status === 204 && response.headers.get(PROOF_HEADER) === proof) {
 				await response.body?.cancel();
 				break;
 			}
-			await response?.body?.cancel();
-			check(Date.now() < deadline, 'The release checker did not start serving');
+			const reply = response && (await describeReply(response, deadline - Date.now()));
+			if (reply && !isStarting(response.status, reply.code))
+				throw new ReleaseError(
+					`Private canary failed or returned no signed success proof${reply.reason}${reply.facts}`
+				);
+			const facts = reply?.facts ?? ' (no HTTP reply)';
+			check(Date.now() < deadline, `The release checker did not start serving${facts}`);
+			console.log(`Waiting for the release checker to start serving${facts}.`);
 			await delay(5_000);
 		}
 		console.log(
