@@ -9,7 +9,7 @@ import {
 	type CallOptions
 } from './kofra-api';
 import { stripControls } from './sanitize';
-import { cacheToolSchema } from './tool-schema';
+import { cacheToolSchema, registerTool } from './tool-schema';
 
 export const API_ORIGIN = 'https://api.kofra.app';
 const API_ORIGINS: ReadonlySet<string> = new Set([API_ORIGIN, 'https://api-staging.kofra.app']);
@@ -331,7 +331,8 @@ export function registerManagementTools(
 		}
 	}
 
-	server.registerTool(
+	registerTool(
+		server,
 		'buckets_list',
 		{
 			description: 'List a page of buckets visible to your token. Requires buckets:read.',
@@ -344,7 +345,8 @@ export function registerManagementTools(
 			)
 	);
 
-	server.registerTool(
+	registerTool(
+		server,
 		'bucket_get',
 		{
 			description: 'Read one bucket and its stored bytes and object count. Requires buckets:read.',
@@ -357,7 +359,8 @@ export function registerManagementTools(
 			)
 	);
 
-	server.registerTool(
+	registerTool(
+		server,
 		'bucket_create',
 		{
 			description: 'Create an empty bucket with the given name. Requires buckets:write.',
@@ -374,7 +377,8 @@ export function registerManagementTools(
 			)
 	);
 
-	server.registerTool(
+	registerTool(
+		server,
 		'bucket_delete',
 		{
 			description:
@@ -396,7 +400,8 @@ export function registerManagementTools(
 		}
 	);
 
-	server.registerTool(
+	registerTool(
+		server,
 		'keys_list',
 		{
 			description:
@@ -410,7 +415,8 @@ export function registerManagementTools(
 			)
 	);
 
-	server.registerTool(
+	registerTool(
+		server,
 		'key_create',
 		{
 			description:
@@ -425,7 +431,8 @@ export function registerManagementTools(
 			)
 	);
 
-	server.registerTool(
+	registerTool(
+		server,
 		'key_rotate',
 		{
 			description:
@@ -440,7 +447,8 @@ export function registerManagementTools(
 			)
 	);
 
-	server.registerTool(
+	registerTool(
+		server,
 		'key_revoke',
 		{
 			description:
@@ -462,7 +470,8 @@ export function registerManagementTools(
 		}
 	);
 
-	server.registerTool(
+	registerTool(
+		server,
 		'usage_current',
 		{
 			description:
@@ -476,7 +485,8 @@ export function registerManagementTools(
 			)
 	);
 
-	server.registerTool(
+	registerTool(
+		server,
 		'usage_get',
 		{
 			description:
@@ -506,7 +516,8 @@ export function registerManagementTools(
 		}
 	);
 
-	server.registerTool(
+	registerTool(
+		server,
 		'whoami',
 		{
 			description:
