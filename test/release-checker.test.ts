@@ -25,30 +25,41 @@ const RAY = '0123456789abcdef-AMS';
 const HTML = 'text/html; charset=UTF-8';
 const TEXT = 'text/plain; charset=UTF-8';
 
-// The production log of December 23 kept only these opening lines of the page.
-function errorPage(heading: string) {
+const PROBLEM = 'application/problem+json; charset=utf-8';
+
+// Cloudflare's own error page, shortened. The production log of December 23 kept its first lines.
+function errorPage(code: number, extra = '') {
 	return `<!DOCTYPE html>
 <!--[if lt IE 7]> <html class="no-js ie6 oldie" lang="en-US"> <![endif]-->
 <!--[if IE 7]>    <html class="no-js ie7 oldie" lang="en-US"> <![endif]-->
 <!--[if IE 8]>    <html class="no-js ie8 oldie" lang="en-US"> <![endif]-->
 <!--[if gt IE 8]><!--> <html class="no-js" lang="en-US"> <!--<![endif]-->
-<head><title>checker.fixture.workers.dev</title></head>
-<body><h1>${heading}</h1><p>Your IP: 192.0.2.7</p></body></html>`;
+<head><title>Temporarily unavailable | checker.fixture.workers.dev | Cloudflare</title>${extra}</head>
+<body><h1><span class="cf-error-type" data-translate="error">Error</span>
+<span class="cf-error-code">${code}</span></h1><p>Your IP: 192.0.2.7</p></body></html>`;
 }
 
-const numbered = (code: number) =>
-	errorPage(`<span data-translate="error">Error</span>\n<span>${code}</span>`);
-const labelled = (code: number) =>
-	errorPage(`<span>Failed</span><span class="code-label">Error code ${code}</span>`);
+function problem(code: number, fields: object = {}) {
+	return JSON.stringify({
+		title: `Error ${code}: Temporarily unavailable`,
+		detail: 'An error occurred while the Worker script was processing this request.',
+		error_code: code,
+		zone: 'checker.fixture.workers.dev',
+		cloudflare_error: true,
+		...fields
+	});
+}
 
-function cloudflare(status: number, body: string, type = HTML, ray = RAY) {
-	return () => new Response(body, { status, headers: { 'Content-Type': type, 'cf-ray': ray } });
+function cloudflare(status: number, body: string, type = PROBLEM) {
+	return () => new Response(body, { status, headers: { 'Content-Type': type, 'cf-ray': RAY } });
 }
 
 let logged: string[];
+let accepted: string | null;
 
 beforeEach(() => {
 	logged = [];
+	accepted = null;
 	vi.setSystemTime(Date.parse('2026-06-01T00:00:00Z'));
 	vi.spyOn(console, 'log').mockImplementation((line) => void logged.push(String(line)));
 });
@@ -60,6 +71,7 @@ afterEach(() => {
 
 // Answers each attempt with the next reply. After the last one the checker returns its signed proof.
 async function run(replies: (() => Response)[]) {
+	const secrets = [TOKEN, WORKSPACE];
 	let bindings: Record<string, string> = {};
 	let attempts = 0;
 	const api = vi.fn(async (path: string, init?: { method?: string; body?: FormData }) => {
@@ -70,10 +82,12 @@ async function run(replies: (() => Response)[]) {
 			bindings = Object.fromEntries(
 				metadata.bindings.map(({ name, text }: { name: string; text: string }) => [name, text])
 			);
+			secrets.push(String(bindings.CHECKER_KEY));
 		}
 		return null;
 	});
 	const fetch = async (_url: string, init: RequestInit) => {
+		accepted = new Headers(init.headers).get('Accept');
 		const next = replies[attempts++];
 		if (next) return next();
 		const key = await checkerKey(String(bindings.CHECKER_KEY));
@@ -104,34 +118,43 @@ async function run(replies: (() => Response)[]) {
 	for (const line of [error, ...logged]) {
 		expect(line).toMatch(/^[\x20-\x7e]*$/);
 		expect(line).not.toMatch(/[<>]|192\.0\.2\.7/);
-		expect(line).not.toContain(TOKEN);
-		expect(line).not.toContain(WORKSPACE);
+		for (const secret of secrets) expect(line).not.toContain(secret);
 	}
 	return { error, attempts };
 }
 
 const FAILED = 'Private canary failed or returned no signed success proof';
 
+// Sends part of a body and never ends it.
+function stalled(status: number, text: string, type: string, cancelled: () => void) {
+	return () =>
+		new Response(
+			new ReadableStream({
+				start: (controller) => controller.enqueue(new TextEncoder().encode(text)),
+				cancel: cancelled
+			}),
+			{ status, headers: { 'Content-Type': type, 'cf-ray': RAY } }
+		);
+}
+
 describe('release checker replies', () => {
 	it.each([
-		['a numbered error page', cloudflare(500, numbered(1101)), 'Cloudflare error 1101'],
-		['a labelled error page', cloudflare(522, labelled(522)), 'Cloudflare error 522']
-	])('fails at once on %s and logs what identifies it', async (_name, reply, code) => {
-		const { status } = reply();
-		expect(await run([reply])).toEqual({
-			error: `${FAILED} (HTTP ${status}, cf-ray ${RAY}, ${code})`,
+		['a Worker exception', 500, problem(1101), PROBLEM, ', Cloudflare error 1101'],
+		['an unreachable host', 522, problem(522), PROBLEM, ', Cloudflare error 522'],
+		['a page instead of JSON', 500, errorPage(1101), HTML, '']
+	])('fails at once on %s and logs what identifies it', async (_name, status, body, type, code) => {
+		expect(await run([cloudflare(status, body, type)])).toEqual({
+			error: `${FAILED} (HTTP ${status}, cf-ray ${RAY}${code})`,
 			attempts: 1
 		});
 	});
 
-	it.each([
-		['an error page', cloudflare(503, numbered(1105))],
-		['plain text', cloudflare(503, 'error code: 1105', TEXT)]
-	])('waits while Cloudflare reports 1105 as %s', async (_name, reply) => {
-		expect(await run([cloudflare(404, 'error code: 1042', TEXT), reply])).toEqual({
+	it('waits while Cloudflare reports 1042 and then 1105', async () => {
+		expect(await run([cloudflare(404, problem(1042)), cloudflare(503, problem(1105))])).toEqual({
 			error: '',
 			attempts: 3
 		});
+		expect(accepted).toBe('application/problem+json');
 		expect(logged.slice(0, 2)).toEqual([
 			`Waiting for the release checker to start serving (HTTP 404, cf-ray ${RAY}, Cloudflare error 1042).`,
 			`Waiting for the release checker to start serving (HTTP 503, cf-ray ${RAY}, Cloudflare error 1105).`
@@ -139,7 +162,7 @@ describe('release checker replies', () => {
 	});
 
 	it('stops waiting for 1105 after 90 seconds', async () => {
-		const replies = Array.from({ length: 30 }, () => cloudflare(503, numbered(1105)));
+		const replies = Array.from({ length: 30 }, () => cloudflare(503, problem(1105)));
 		expect(await run(replies)).toEqual({
 			error: `The release checker did not start serving (HTTP 503, cf-ray ${RAY}, Cloudflare error 1105)`,
 			attempts: 19
@@ -149,26 +172,44 @@ describe('release checker replies', () => {
 	it.each([
 		['a failed check', 500, 'The canary token has the wrong workspace', TEXT],
 		['a failed check that names 1105', 500, 'error code: 1105', TEXT],
+		['a 500 with 1105 in JSON', 500, problem(1105), PROBLEM],
+		['an unsigned 200 with 1105 in JSON', 200, problem(1105), PROBLEM],
+		['another 503 code', 503, problem(1102), PROBLEM],
 		['a 503 without a code', 503, 'Service Unavailable', TEXT],
-		['another 503 code', 503, numbered(1102), HTML],
-		['a longer 503 code', 503, 'error code: 11051', TEXT],
-		['a 503 that names 1105 second', 503, 'error code: 1102 error code: 1105', TEXT],
-		['a 503 with 1105 only in a comment', 503, '<!-- error code: 1105 --><p>Busy</p>', HTML],
-		['a 503 with 1105 only in an attribute', 503, '<p title="error code: 1105">Busy</p>', HTML],
-		['a refused client', 403, 'error code: 1010', TEXT],
-		['an unsigned page', 200, numbered(1105), HTML]
+		['a 503 page with an 1105 heading', 503, errorPage(1105), HTML],
+		['1105 only in a script', 503, '<script>let e = "error code: 1105"</script>', HTML],
+		['1105 only in a comment', 503, '<!-- <b>error</b> error code: 1105 --><p>Busy</p>', HTML],
+		['1105 in single quotes', 503, "Example: 'error code: 1105'", TEXT],
+		['1105 in double quotes', 503, 'Example: "error code: 1105"', TEXT],
+		['JSON sent as a page', 503, problem(1105), HTML],
+		['JSON of another type', 503, problem(1105), 'application/problem+json-seq'],
+		['JSON quoted inside text', 503, `Example: ${problem(1105)}`, PROBLEM],
+		['JSON quoted inside JSON', 503, JSON.stringify({ detail: problem(1105) }), PROBLEM],
+		['JSON not from Cloudflare', 503, problem(1105, { cloudflare_error: false }), PROBLEM],
+		['a code that is text', 503, problem(1105, { error_code: '1105' }), PROBLEM],
+		['JSON null', 503, 'null', PROBLEM],
+		['a refused client', 403, problem(1010), PROBLEM]
 	])('never retries %s', async (_name, status, body, type) => {
 		const { error, attempts } = await run([cloudflare(status, body, type)]);
 		expect(attempts).toBe(1);
-		expect(error).toContain(FAILED);
-		expect(error).toContain(`(HTTP ${status}, cf-ray ${RAY}`);
-		if (type === TEXT) expect(error).toContain(`: ${body} (`);
+		expect(error).toContain(`${FAILED}${type === TEXT ? `: ${body}` : ''} (HTTP ${status}, cf-ray`);
+	});
+
+	it.each([
+		['markup after a text prefix', 'Busy <p title="x">Your IP: 192.0.2.7</p>', TEXT],
+		['the end of a tag', 'title="x">Your IP: 192.0.2.7', TEXT],
+		['a page without tags', 'Your IP: 192.0.2.7', HTML]
+	])('keeps %s out of the log', async (_name, body, type) => {
+		expect(await run([cloudflare(500, body, type)])).toEqual({
+			error: `${FAILED} (HTTP 500, cf-ray ${RAY})`,
+			attempts: 1
+		});
 	});
 
 	it('fails at once when a failed check follows a startup reply', async () => {
 		const { error, attempts } = await run([
-			cloudflare(404, 'error code: 1042', TEXT),
-			cloudflare(503, numbered(1105)),
+			cloudflare(404, problem(1042)),
+			cloudflare(503, problem(1105)),
 			cloudflare(500, 'The canary token has the wrong workspace', TEXT)
 		]);
 		expect(attempts).toBe(3);
@@ -184,5 +225,48 @@ describe('release checker replies', () => {
 				{ status: 502, headers: { 'cf-ray': '::warning::x' } }
 			);
 		expect(await run([broken])).toEqual({ error: `${FAILED} (HTTP 502)`, attempts: 1 });
+	});
+
+	describe('with a body that never ends', () => {
+		let limits: number[];
+
+		// Record each read limit, and let it pass in real milliseconds on the test's clock.
+		beforeEach(() => {
+			limits = [];
+			const timeout = AbortSignal.timeout.bind(AbortSignal);
+			vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+				if (ms === 100_000) return timeout(ms);
+				limits.push(ms);
+				const signal = timeout(5);
+				signal.addEventListener('abort', () => vi.setSystemTime(Date.now() + ms));
+				return signal;
+			});
+		});
+
+		it('cancels a 404 and calls again', async () => {
+			const cancelled = vi.fn();
+			expect(await run([stalled(404, 'Not', TEXT, cancelled)])).toEqual({ error: '', attempts: 2 });
+			expect(limits).toEqual([5_000]);
+			expect(cancelled).toHaveBeenCalledTimes(1);
+		});
+
+		it('fails at once on a 503 that never names its code', async () => {
+			const cancelled = vi.fn();
+			const reply = stalled(503, problem(1105).slice(0, -1), PROBLEM, cancelled);
+			expect(await run([reply])).toEqual({
+				error: `${FAILED} (HTTP 503, cf-ray ${RAY})`,
+				attempts: 1
+			});
+			expect(cancelled).toHaveBeenCalledTimes(1);
+		});
+
+		it('still ends the wait on time', async () => {
+			const replies = Array.from({ length: 30 }, () => stalled(404, 'Not', TEXT, () => {}));
+			expect(await run(replies)).toEqual({
+				error: `The release checker did not start serving (HTTP 404, cf-ray ${RAY})`,
+				attempts: 10
+			});
+			expect(limits).toEqual([...Array(9).fill(5_000), 1_000]);
+		});
 	});
 });
