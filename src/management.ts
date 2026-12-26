@@ -220,6 +220,12 @@ const BILLING_NEXT_STEP: ReadonlyMap<string, string> = new Map([
 	]
 ]);
 
+// Here only key_revoke can answer this code. The catalogue hint says to use a
+// listed ID, which after a repeated revoke belongs to a key still in use. Kofra
+// answers the same for a revoked key, a mistyped ID and another workspace's key.
+const KEY_NOT_FOUND_HINT =
+	'No active key has this ID. If this is the exact ID of a key in this workspace and you repeated a key_revoke that gave no clear result, the key is already revoked. If the ID is mistyped or the key is in another workspace, the key you meant may still be active. Confirm with keys_list and whoami. Do not revoke a different key unless the user approves it.';
+
 // Kofra request IDs: "req_" and 26 lowercase Crockford base32 characters.
 const REQUEST_ID = /^req_[0-9a-hjkmnp-tv-z]{26}$/;
 
@@ -244,7 +250,8 @@ function errorText(error: unknown, operation: 'read' | 'write', retryAfter?: num
 	if (error instanceof KofraError) {
 		const entry = errorsByCode.get(error.code);
 		if (entry) {
-			const text = `${entry.code}: ${entry.title}. ${entry.hint}`;
+			const hint = entry.code === 'key_not_found' ? KEY_NOT_FOUND_HINT : entry.hint;
+			const text = `${entry.code}: ${entry.title}. ${hint}`;
 			const billing = BILLING_NEXT_STEP.get(entry.code);
 			return billing ? `${text} ${billing}` : text;
 		}
