@@ -1490,6 +1490,134 @@ describe('MCP reply reader', () => {
 	});
 });
 
+describe('response cleanup', () => {
+	const OVER_LIMIT = new Uint8Array(1_000_001);
+	const SSE = { 'Content-Type': 'text/event-stream' };
+	const cleanups = [
+		[
+			'throws',
+			() => {
+				throw new Error('cancel threw');
+			}
+		],
+		['rejects', () => Promise.reject(new Error('cancel rejected'))],
+		['never settles', () => new Promise<void>(() => {})]
+	] as const;
+	const unhandled = vi.fn();
+
+	beforeEach(() => {
+		vi.useFakeTimers({ now: NOW });
+		unhandled.mockClear();
+		process.on('unhandledRejection', unhandled);
+	});
+
+	afterEach(() => {
+		process.off('unhandledRejection', unhandled);
+	});
+
+	function openBody(cancel: () => Promise<void>, chunk?: Uint8Array) {
+		return new ReadableStream<Uint8Array>({
+			start(controller) {
+				if (chunk) controller.enqueue(chunk);
+			},
+			cancel
+		});
+	}
+
+	function client(replies: Record<string, () => Response>) {
+		const sent: string[] = [];
+		const transport = async (_input: URL, init: RequestInit) => {
+			const { method, id } = JSON.parse(String(init.body)) as { method: string; id?: number };
+			sent.push(method);
+			const response =
+				replies[method]?.() ??
+				Response.json({
+					jsonrpc: '2.0',
+					id,
+					result: { serverInfo: {}, protocolVersion: '2025-06-18', tools: [{ name: 'docs_read' }] }
+				});
+			response.headers.set('Kofra-MCP-Version', VERSION);
+			response.headers.set('Kofra-Request-Id', EARLIER);
+			return response;
+		};
+		return { sent, mcp: mcpClient(base, '/docs', versionedFetch(transport, VERSION)) };
+	}
+
+	// The replies need no timers, so work that has not settled after this flush is stuck.
+	async function outcome(work: Promise<unknown>) {
+		let result: unknown = 'stuck';
+		const settle = (value: unknown) => {
+			result = value;
+		};
+		work.then(settle, settle);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(unhandled).not.toHaveBeenCalled();
+		return result;
+	}
+
+	it.each(cleanups)('continues after a 202 notification whose cleanup %s', async (_, cleanup) => {
+		const cancel = vi.fn(cleanup);
+		const { sent, mcp } = client({
+			'notifications/initialized': () => new Response(openBody(cancel), { status: 202 })
+		});
+		expect(await outcome(mcp.connect())).toBeUndefined();
+		expect(await outcome(mcp.tools())).toEqual(['docs_read']);
+		expect(cancel).toHaveBeenCalledOnce();
+		expect(sent).toEqual(['initialize', 'notifications/initialized', 'tools/list']);
+	});
+
+	describe.each([
+		['declared', undefined, { 'Content-Length': '1000001' }],
+		['streamed', OVER_LIMIT, {}],
+		['streamed SSE', OVER_LIMIT, SSE]
+	] as const)('of a %s oversized reply', (_length, chunk, headers) => {
+		it.each(cleanups)('keeps the size-limit error when it %s', async (_, cleanup) => {
+			const cancel = vi.fn(cleanup);
+			const { sent, mcp } = client({
+				'tools/list': () => new Response(openBody(cancel, chunk), { headers })
+			});
+			const error = await outcome(mcp.tools());
+			expect(error).toBeInstanceOf(ReleaseError);
+			expect(error).toHaveProperty('message', 'A smoke response exceeded the size limit');
+			expect(cancel).toHaveBeenCalledOnce();
+			expect(sent).toEqual(['tools/list']);
+		});
+	});
+
+	it('returns a matched SSE reply when the open stream never finishes cancelling', async () => {
+		const cancel = vi.fn(() => new Promise<void>(() => {}));
+		const event = 'data: {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}\n\n';
+		const { mcp } = client({
+			'tools/list': () =>
+				new Response(openBody(cancel, new TextEncoder().encode(event)), { headers: SSE })
+		});
+		expect(await outcome(mcp.tools())).toEqual([]);
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
+	it('survives a transport body whose cancel throws synchronously', async () => {
+		const broken = (init: ResponseInit) => () => {
+			const response = new Response(
+				openBody(async () => {}),
+				init
+			);
+			vi.spyOn(response.body!, 'cancel').mockImplementation(() => {
+				throw new Error('cancel threw');
+			});
+			return response;
+		};
+		const { mcp } = client({
+			'notifications/initialized': broken({ status: 202 }),
+			'tools/list': broken({ headers: { 'Content-Length': '1000001' } })
+		});
+		expect(await outcome(mcp.connect())).toBeUndefined();
+		expect(await outcome(mcp.tools())).toHaveProperty(
+			'message',
+			'A smoke response exceeded the size limit'
+		);
+	});
+});
+
 describe('deployed version', () => {
 	it('takes the one version ID Wrangler reports for the deploy', () => {
 		const id = '0f6a2b4c-1d3e-4f50-8a9b-0c1d2e3f4a5b';
