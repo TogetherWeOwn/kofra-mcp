@@ -25,7 +25,7 @@ it('calls the mock Kofra API from workerd and refuses upstream redirects', async
 		buckets: [bucket.name],
 		allowed_ips: null,
 		agent: true,
-		expires_at: null
+		expires_at: '2027-02-17T10:00:00Z'
 	};
 	const fetched = [];
 	const writes = [];

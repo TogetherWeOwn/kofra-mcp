@@ -115,7 +115,25 @@ export default defineConfig({
     overrides: [
       {
         files: ["src/**"],
-        rules: { "kofra/require-cached-tool-schema": "error" },
+        rules: {
+          "kofra/require-cached-tool-schema": "error",
+          "eslint/no-restricted-imports": [
+            "error",
+            {
+              patterns: [
+                {
+                  group: ["**/content/sdk", "**/content/sdk/**"],
+                  message:
+                    "Import createKofraApi, count, KofraError, and CallOptions from ./kofra-api so every Kofra API response uses exact int64 parsing.",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        files: ["src/kofra-api.ts"],
+        rules: { "eslint/no-restricted-imports": "off" },
       },
       {
         files: ["e2e/**"],

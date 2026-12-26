@@ -23,9 +23,7 @@ const USAGE = {
 const DAY = '2026-11-01';
 const BIG_BUCKET = `{"name":"backups","created_at":"${DATE}","stored_bytes":9007199254740993,"object_count":9223372036854775807}`;
 const BIG_DAY = `{"day":"${DAY}","status":"final","peak_stored_bytes":9007199254740993,"uploaded_bytes":9007199254740995,"downloaded_bytes":9007199254740997,"requests_approx":9223372036854775807}`;
-const BIG_USAGE = JSON.stringify(USAGE)
-	.replace('"stored_bytes":1024', '"stored_bytes":9007199254740993')
-	.replace('"object_count":1', '"object_count":9223372036854775807');
+const BIG_USAGE = `{"as_of":"${DATE}","stored_bytes":9007199254740993,"object_count":9007199254740995,"storage_limit_bytes":9007199254740997,"over_limit":null,"upload_24h":{"limit_bytes":9007199254740999,"used_bytes":9007199254741001,"remaining_bytes":9007199254741003,"resets_at":"${DATE}"},"downloads":{"period_start":"${DATE}","allowance_bytes":9007199254741005,"used_bytes":9007199254741007,"over_bytes":9007199254741009},"open_uploads":{"count":9007199254741011,"limit":9223372036854775807}}`;
 const TOKEN_INFO = {
 	id: 'tok_01jd3p5d9v1n6z8r0t2v4x6y8a',
 	workspace_id: 'ws_test',
@@ -666,46 +664,67 @@ describe('management tool execution', () => {
 	});
 
 	it.each([
-		['bucket_get', { bucket: 'backups' }, BIG_BUCKET],
-		['buckets_list', {}, `{"data":[${BIG_BUCKET}],"next_cursor":null}`],
-		['usage_get', { start_date: DAY, end_date: DAY }, `{"data":[${BIG_DAY}],"next_cursor":null}`],
-		['usage_current', {}, BIG_USAGE]
-	])('returns exact int64 counters from %s until access is refused', async (name, args, body) => {
-		let reply = () => new Response(body);
-		upstream(() => reply());
-		const client = await connect('modern', AUTH);
-		const read = async () => {
-			const result = await client.callTool({ name, arguments: args });
-			const [part] = result.content;
-			if (part?.type !== 'text') throw new Error('Expected a text result');
-			return { isError: Boolean(result.isError), text: part.text };
-		};
-		try {
-			expect(await read()).toEqual({ isError: false, text: body });
-			const counters = body.match(/(?<=:)\d{16,}/g) ?? [];
-			expect(counters).not.toHaveLength(0);
-			for (const counter of counters) {
-				for (const invalid of ['9223372036854775808', '9007199254740990.5', '-1', `"${counter}"`]) {
-					reply = () => new Response(body.replace(`:${counter}`, `:${invalid}`));
-					expect(await read(), `${counter} as ${invalid}`).toEqual({
-						isError: true,
-						text: expect.stringContaining('did not complete this read')
-					});
+		['bucket_get', { bucket: 'backups' }, BIG_BUCKET, 2, 'did not complete this read'],
+		[
+			'buckets_list',
+			{},
+			`{"data":[${BIG_BUCKET}],"next_cursor":null}`,
+			2,
+			'did not complete this read'
+		],
+		['bucket_create', { name: 'backups' }, BIG_BUCKET, 2, 'did not complete the request'],
+		[
+			'usage_get',
+			{ start_date: DAY, end_date: DAY },
+			`{"data":[${BIG_DAY}],"next_cursor":null}`,
+			4,
+			'did not complete this read'
+		],
+		['usage_current', {}, BIG_USAGE, 11, 'did not complete this read']
+	])(
+		'returns exact int64 counters from %s until access is refused',
+		async (name, args, body, expectedCounters, failureText) => {
+			let reply = () => new Response(body);
+			upstream(() => reply());
+			const client = await connect('modern', AUTH);
+			const read = async () => {
+				const result = await client.callTool({ name, arguments: args });
+				const [part] = result.content;
+				if (part?.type !== 'text') throw new Error('Expected a text result');
+				return { isError: Boolean(result.isError), text: part.text };
+			};
+			try {
+				expect(await read()).toEqual({ isError: false, text: body });
+				const counters = body.match(/(?<=:)\d{16,}/g) ?? [];
+				expect(counters).toHaveLength(expectedCounters);
+				for (const counter of counters) {
+					for (const invalid of [
+						'9223372036854775808',
+						'9007199254740990.5',
+						'-1',
+						`"${counter}"`
+					]) {
+						reply = () => new Response(body.replace(`:${counter}`, `:${invalid}`));
+						expect(await read(), `${counter} as ${invalid}`).toEqual({
+							isError: true,
+							text: expect.stringContaining(failureText)
+						});
+					}
 				}
+				for (const [status, code] of [
+					[403, 'insufficient_scope'],
+					[401, 'unauthenticated']
+				] as const) {
+					reply = () => problem(status, code);
+					const refused = await read();
+					expect(refused).toEqual({ isError: true, text: expect.stringMatching(`^${code}: `) });
+					expect(refused.text).not.toMatch(/\d{16}|mock-kofra-api-token/);
+				}
+			} finally {
+				await client.close();
 			}
-			for (const [status, code] of [
-				[403, 'insufficient_scope'],
-				[401, 'unauthenticated']
-			] as const) {
-				reply = () => problem(status, code);
-				const refused = await read();
-				expect(refused).toEqual({ isError: true, text: expect.stringMatching(`^${code}: `) });
-				expect(refused.text).not.toMatch(/\d{16}|mock-kofra-api-token/);
-			}
-		} finally {
-			await client.close();
 		}
-	});
+	);
 
 	it('converts an inclusive UTC range to the upstream cursor API and truncates it at the end date', async () => {
 		const day = {
