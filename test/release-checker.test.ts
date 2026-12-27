@@ -6,7 +6,7 @@ import {
 	PROOF_HEADER,
 	TRIGGER_HEADER
 } from '../tools/release/canary-worker.mjs';
-import { runChecker } from '../tools/release/checker.mjs';
+import { deleteChecker, runChecker } from '../tools/release/checker.mjs';
 
 // Move the clock instead of sleeping between attempts.
 vi.mock('node:timers/promises', () => ({
@@ -268,5 +268,55 @@ describe('release checker replies', () => {
 			});
 			expect(limits).toEqual([...Array(9).fill(5_000), 1_000]);
 		});
+	});
+});
+
+describe('release checker deletion', () => {
+	const READ = [`${SCRIPT}/settings`, { allowMissingWorker: true }];
+
+	// Answers the delete, then each settings read with the next value. An error value is thrown.
+	async function remove(read: (index: number) => unknown) {
+		let reads = 0;
+		const api = vi.fn(async (_path: string, init: { method?: string }) => {
+			if (init.method === 'DELETE') return null;
+			const settings = read(reads++);
+			if (settings instanceof Error) throw settings;
+			return settings;
+		});
+		const error = await deleteChecker(api, ACCOUNT, NAME).then(
+			() => '',
+			(reason: Error) => reason.message
+		);
+		expect(api.mock.calls).toEqual([
+			[SCRIPT, { method: 'DELETE', allowMissingWorker: true }],
+			...Array.from({ length: reads }, () => READ)
+		]);
+		return { error, reads };
+	}
+
+	it('accepts a checker that is still visible briefly after deletion', async () => {
+		expect(await remove((index) => (index < 2 ? { bindings: [] } : null))).toEqual({
+			error: '',
+			reads: 3
+		});
+		expect(logged).toEqual([`Deleted release checker ${NAME} and verified its absence.`]);
+	});
+
+	it('stops after 30 seconds, one read every two seconds', async () => {
+		expect(await remove(() => ({ bindings: [] }))).toEqual({
+			error: 'The release checker still exists after deletion',
+			reads: 16
+		});
+		expect(logged).toEqual([]);
+	});
+
+	it.each([
+		['the first read', 0],
+		['a later read', 1]
+	])('fails at once on an API error in %s', async (_name, failing) => {
+		const error = 'Cloudflare API returned HTTP 500 (codes: 10013)';
+		expect(
+			await remove((index) => (index === failing ? new Error(error) : { bindings: [] }))
+		).toEqual({ error, reads: failing + 1 });
 	});
 });

@@ -15,6 +15,7 @@ const CHECKER_PREFIX = 'ts-kofra-mcp-releasecanary-checker-';
 const CHECKER_NAME = /^ts-kofra-mcp-releasecanary-checker-[0-9a-f]{24}$/;
 const MODULES = ['canary-worker.mjs', 'smoke-checks.mjs'];
 const CHECKER_WINDOW_MS = 5 * 60_000;
+const ABSENCE_WAIT_MS = 30_000;
 
 // Cloudflare sends its own errors in this format when a request asks for it, and as HTML otherwise.
 // https://developers.cloudflare.com/fundamentals/reference/error-responses/
@@ -77,8 +78,12 @@ function checkerPath(account, name) {
 export async function deleteChecker(api, account, name) {
 	const path = checkerPath(account, name);
 	await api(path, { method: 'DELETE', allowMissingWorker: true });
-	const settings = await api(`${path}/settings`, { allowMissingWorker: true });
-	check(settings === null, 'The release checker still exists after deletion');
+	// Cloudflare can still return the settings for a moment after the delete.
+	const deadline = Date.now() + ABSENCE_WAIT_MS;
+	while ((await api(`${path}/settings`, { allowMissingWorker: true })) !== null) {
+		check(Date.now() < deadline, 'The release checker still exists after deletion');
+		await delay(2_000);
+	}
 	console.log(`Deleted release checker ${name} and verified its absence.`);
 }
 
