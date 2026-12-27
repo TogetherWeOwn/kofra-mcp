@@ -273,10 +273,102 @@ test("production uploads only the bundle the build checked and the deny-list sca
   );
 });
 
-test("a fix merged to main redeploys production, and a manual run redeploys main", () => {
-  const on = workflow("deploy-production.yml").split(/^permissions:/m)[0];
-  assert.match(on, /^ {2}push:\n {4}branches:\n {6}- main$/m);
-  assert.match(on, /^ {2}workflow_dispatch:$/m);
+// The names under `on:`, in any of the forms that GitHub accepts. An inline mapping also returns its inner keys.
+function triggers(text) {
+  const [, inline, block] = /^["']?on["']?:(.*)\n((?:(?: .*)?\n)*)/m.exec(text);
+  const names = inline.replace(/#.*/, "").match(/\w+/g);
+  if (names) return names;
+  const indent = /^ +/.exec(block)[0];
+  return [...block.matchAll(new RegExp(`^${indent}(?:- *)?["']?(\\w+)`, "gm"))].map((m) => m[1]);
+}
+
+// A job reaches production through the environment that holds its credentials, or by starting a workflow that does.
+const reachesProduction = (text) =>
+  Object.values(jobs(text)).some((block) =>
+    /production|\$\{\{/.test(/^ {4}environment:(.*\n(?: {6}.*\n)*)/m.exec(block)?.[1] ?? ""),
+  ) || /(?:workflow run|workflows\/|workflow_id:) *["']?deploy-[\w-]*production/.test(text);
+
+test("only a manual run starts a workflow that can reach production", () => {
+  const reaching = workflows.filter(({ text }) => reachesProduction(text));
+  assert.ok(
+    reaching.some(({ file }) => file === "deploy-production.yml"),
+    "deploy-production.yml is not recognized",
+  );
+  for (const { file, text } of reaching) {
+    assert.deepEqual(
+      triggers(text),
+      ["workflow_dispatch"],
+      `${file} can reach production without a manual run`,
+    );
+  }
+});
+
+test("the manual-run rule sees an automatic trigger in every form", () => {
+  for (const on of [
+    "on:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n",
+    'on:\n  workflow_dispatch:\n  schedule:\n    - cron: "17 9 * * *"\n',
+    "on:\n  workflow_run: # after CI\n    workflows: [CI]\n",
+    "on:\n  - workflow_dispatch\n  - push\n",
+    "on: [push, workflow_dispatch]\n",
+    "on: push\n",
+    "on: { push: { branches: [main] } }\n",
+  ]) {
+    assert.notDeepEqual(triggers(`name: x\n\n${on}\njobs:\n`), ["workflow_dispatch"], on);
+  }
+  assert.deepEqual(
+    triggers(
+      "on:\n  workflow_dispatch:\n    inputs:\n      push:\n        type: string\n\njobs:\n",
+    ),
+    ["workflow_dispatch"],
+  );
+});
+
+test("a release stops unless its commit is the head of main with a passed Check", (t) => {
+  const bin = mkdtempSync(join(tmpdir(), "release-gate-"));
+  t.after(() => rmSync(bin, { recursive: true }));
+  writeFileSync(
+    join(bin, "gh"),
+    '#!/usr/bin/env bash\ncase $2 in\n  */commits/main) echo "$MAIN" ;;\n  */check-runs\\?check_name=Check*) echo "$CHECKS" ;;\n  *) exit 1 ;;\nesac\n',
+    { mode: 0o755 },
+  );
+  const sha = "a".repeat(40);
+  const gate = (main, ...check_runs) =>
+    spawnSync("bash", [join(__dirname, "release-gate.sh")], {
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        GITHUB_REPOSITORY: "o/r",
+        GITHUB_SHA: sha,
+        MAIN: main && JSON.stringify({ sha: main }),
+        CHECKS: JSON.stringify({ check_runs }),
+      },
+    });
+  const passed = { status: "completed", conclusion: "success" };
+  assert.equal(gate(sha, passed).status, 0);
+  const moved = gate("b".repeat(40), passed);
+  assert.equal(moved.status, 1);
+  assert.match(moved.stdout, /main is at b{40}/);
+  for (const [name, stopped] of Object.entries({
+    failed: gate(sha, { status: "completed", conclusion: "failure" }),
+    "still running": gate(sha, { status: "in_progress", conclusion: null }),
+    "one of two failed": gate(sha, passed, { status: "completed", conclusion: "failure" }),
+    missing: gate(sha),
+    "unreadable main": gate("", passed),
+  })) {
+    assert.notEqual(stopped.status, 0, `a release starts with a Check that is ${name}`);
+  }
+});
+
+test("each production job checks its commit before it reads a secret", () => {
+  for (const [name, block] of Object.entries(jobs(workflow("deploy-production.yml")))) {
+    const all = steps(block);
+    const gate = all.findIndex((step) =>
+      /^ {8}run: bash \.github\/scripts\/release-gate\.sh$/m.test(step),
+    );
+    const secret = all.findIndex((step) => /secrets\./.test(step));
+    if (secret >= 0)
+      assert.ok(gate >= 0 && gate < secret, `${name} reads a secret before release-gate.sh`);
+  }
 });
 
 test("a PR's preview deploy, teardown and teardown retry queue on one lock", () => {
@@ -390,7 +482,7 @@ test("a preview release is manual-only and stays an unannounced draft", () => {
   assert.match(condition(release.announce_discord), /release_channel != 'preview'/);
 });
 
-test("a release only labels a commit production already runs: it deploys and uploads nothing", () => {
+test("a release only names a commit: it deploys and uploads nothing", () => {
   assert.doesNotMatch(
     workflow("release.yml"),
     /mcp-release|wrangler|CLOUDFLARE_|^ +environment:|^ +files:|release upload/m,
