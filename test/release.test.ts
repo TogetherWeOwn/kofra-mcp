@@ -1328,7 +1328,9 @@ describe('route guard', () => {
 		}
 	});
 
-	it('fails the deploy when a route on the hostname appears during it', async () => {
+	async function runDeploy(
+		wrangler: (configPath: string, routes: { pattern: string }[]) => string
+	): Promise<void> {
 		const bundle = mkdtempSync(join(tmpdir(), 'kofra-mcp-bundle-'));
 		writeFileSync(join(bundle, 'index.js'), '');
 		writeFileSync(join(bundle, `${'a'.repeat(40)}-content.json`), '');
@@ -1351,10 +1353,6 @@ describe('route guard', () => {
 				Response.json({ success: true, result: cloudflare(url, init) })
 			)
 		);
-		const wrangler = () => {
-			routes.push({ pattern: 'mcp.kofra.app/*' });
-			return VERSION;
-		};
 		const env = {
 			TARGET: 'production',
 			MCP_HOST: 'mcp.kofra.app',
@@ -1362,12 +1360,38 @@ describe('route guard', () => {
 			CLOUDFLARE_API_TOKEN: 'cloudflare-token'
 		};
 		try {
-			await expect(deploy(env, { bundle, wrangler })).rejects.toThrow(
-				'A Workers Route matches the release hostname'
-			);
+			await deploy(env, {
+				bundle,
+				wrangler: (configPath: string) => wrangler(configPath, routes)
+			});
 		} finally {
 			rmSync(bundle, { recursive: true, force: true });
 		}
+	}
+
+	it('fails the deploy when a route on the hostname appears during it', async () => {
+		await expect(
+			runDeploy((_configPath, routes) => {
+				routes.push({ pattern: 'mcp.kofra.app/*' });
+				return VERSION;
+			})
+		).rejects.toThrow('A Workers Route matches the release hostname');
+	});
+
+	it('completes a production deploy that turns Workers Issues on', async () => {
+		let observability: unknown;
+		await runDeploy((configPath) => {
+			({ observability } = JSON.parse(readFileSync(configPath, 'utf8')));
+			return VERSION;
+		});
+		expect(observability).toEqual({
+			enabled: true,
+			head_sampling_rate: 1,
+			redact_query_string: true,
+			issues: { enabled: true },
+			logs: { enabled: true, invocation_logs: false, persist: true },
+			traces: { enabled: true, head_sampling_rate: 0.1, persist: true }
+		});
 	});
 });
 
