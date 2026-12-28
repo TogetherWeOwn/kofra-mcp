@@ -1,6 +1,6 @@
 # Worker deploys
 
-The `Deploy production` workflow runs on every merge to `main`, and the `MCP preview` workflow on a labeled pull request ([03_release.md](./03_release.md)). Both call [`tools/release/mcp-release.mjs`](../../tools/release/mcp-release.mjs) to deploy, with `TARGET=production` or `TARGET=preview`.
+The `Deploy production` workflow runs only when a maintainer starts it, and the `MCP preview` workflow on a labeled pull request ([03_release.md](./03_release.md)). Both call [`tools/release/mcp-release.mjs`](../../tools/release/mcp-release.mjs) to deploy, with `TARGET=production` or `TARGET=preview`.
 
 ## What a deploy does
 
@@ -45,7 +45,7 @@ can cover both. `production` admits only `main` and has no reviewers or wait tim
 
 ## Watching and rolling back
 
-A merge deploys production at once. After a deploy, watch health and errors, and fix forward or roll back promptly if a regression appears.
+A merge deploys nothing. After a deploy, watch health and errors, and fix forward or roll back promptly if a regression appears.
 
 Use `Kofra-Request-Id` to look up an HTTP request in Workers Logs and sampled Traces. Logs retain
 the request ID, method, route category and status.
