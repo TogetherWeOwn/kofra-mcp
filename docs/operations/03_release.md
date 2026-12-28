@@ -3,7 +3,7 @@
 How Kofra MCP ships. **A merge to `main` changes nothing in production.** A maintainer starts
 each deploy by hand (`.github/workflows/deploy-production.yml`, ending in a `deploy / production` commit status). There
 is no staging step, reviewer approval, wait timer or exact-SHA input in front of it: required checks and review happen
-on the pull request. This page covers that deploy, previews, and the release tags in
+on the pull request. This page covers that deploy and the release tags in
 `.github/workflows/release.yml`. What a deploy itself does is in [04_worker_deploys.md](./04_worker_deploys.md).
 
 ## Deploying production
@@ -29,14 +29,6 @@ on the pull request. This page covers that deploy, previews, and the release tag
 - **Rolling back.** Fix forward with a new merge, or revert the bad commit on `main`, and deploy it the same way. For an immediate undo, `wrangler rollback` restores the previous Worker version (see
   [04_worker_deploys.md](./04_worker_deploys.md#watching-and-rolling-back)). After a deploy, watch errors and health.
 
-## PR previews
-
-Instead of a staging deploy, label a same-repository pull request `preview`. `MCP preview` deploys the PR head as the
-test Worker `ts-kofra-mcp-pr<number>` on `workers.dev` (never a custom domain), against the staging Kofra API, and runs
-the same smoke and canary checks. Each push to the PR redeploys it. Removing the label or closing the PR runs
-`Clean up MCP preview`, which deletes the Worker; the hourly `test-site-sweep.yml` is the backstop. A closed PR that
-still carries the `preview` label means its teardown failed and the daily retry will redo it.
-
 ## Release tags
 
 `release.yml` only names commits on `main`. It deploys nothing, and a version may name a commit that is not live yet.
@@ -58,8 +50,8 @@ version ID in the `Kofra-MCP-Version` header.
 
 ## One-time setup
 
-1. Create the `staging` (used by previews, no protection rules) and `production` (admits only the tag pattern `production-*`) environments with the secrets
-   and the `MCP_HOST` variable listed in [04_worker_deploys.md](./04_worker_deploys.md#environment-setup).
+1. Configure `production` for deploys from `production-*` tags and `staging` for the hourly release checker sweep.
+   See [Environment setup](./04_worker_deploys.md#environment-setup).
 2. Optional: add `DISCORD_RELEASE_WEBHOOK_URL` for announcements.
 
 ## Recovering

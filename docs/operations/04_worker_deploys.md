@@ -1,6 +1,8 @@
 # Worker deploys
 
-The `Deploy production` workflow runs only when a maintainer starts it, and the `MCP preview` workflow on a labeled pull request ([03_release.md](./03_release.md)). Both call [`tools/release/mcp-release.mjs`](../../tools/release/mcp-release.mjs) to deploy, with `TARGET=production` or `TARGET=preview`.
+A maintainer starts [Deploy production](./03_release.md#deploying-production) by hand.
+The workflow calls [`tools/release/mcp-release.mjs`](../../tools/release/mcp-release.mjs) with `TARGET=production`.
+The `kofra-mcp-docs` Worker serves `https://mcp.kofra.app` and uses `api.kofra.app` for workspace requests.
 
 ## What a deploy does
 
@@ -25,23 +27,23 @@ and out-of-scope reads are refused. Rotate the fixture token more than 14 days b
 paths verify `Kofra-MCP-Version` against the deployed version and require a `Kofra-Request-Id` response
 header. A new version reaches the edge gradually, so each probe resends a request that an earlier version
 answered, up to 30 times two seconds apart, before it fails. The release deletes the checker, including
-its secrets, and waits up to 30 seconds for Cloudflare to report it gone. The checker's trigger expires after five minutes. The hourly test
-Worker sweep (`.github/workflows/test-site-sweep.yml`) deletes orphaned release checkers once they are at least one hour old.
+its secrets, and waits up to 30 seconds for Cloudflare to report it gone. The checker's trigger expires after five minutes.
 
-| Target       | Worker               | Host                                                      | Workspace API     |
-| ------------ | -------------------- | --------------------------------------------------------- | ----------------- |
-| `production` | `kofra-mcp-docs`     | `https://mcp.kofra.app` (Custom Domain)                   | `api.kofra.app`   |
-| `preview`    | `ts-kofra-mcp-pr<n>` | its `workers.dev` address only; no route or custom domain | staging Kofra API |
-
-`mcp-release.mjs destroy` (with `STAGE=pr-<n>`) deletes a preview Worker; the previews' cleanup workflow and the hourly sweep both call or mirror it.
+The hourly [`test-site-sweep.yml`](../../.github/workflows/test-site-sweep.yml) workflow runs on `main`
+in the `staging` environment. It removes only orphaned release checkers at least one hour old.
+The entire Worker name must match `ts-kofra-mcp-releasecanary-checker-[0-9a-f]{24}`.
+The sweep skips a Worker if its inventory record changes and stops if a checker has a custom domain.
 
 ## Environment setup
 
-Each GitHub environment (`staging`, which previews use, and `production`) holds `CLOUDFLARE_ACCOUNT_ID`,
-a `CLOUDFLARE_API_TOKEN` with account-level Workers Scripts Write and, on the `kofra.app` zone, Zone Read, DNS Read and Workers Routes Write, `MCP_CANARY_TOKEN`,
-`MCP_CANARY_WORKSPACE`, and the `MCP_HOST` variable. The deployment account needs a registered `workers.dev`
-subdomain for the checker trigger. Both environments use the same Workers account so the hourly sweep
-can cover both. `production` admits only `production-*` tags and has no reviewers or wait timer; `staging` has no protection rules.
+Both GitHub environments use `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` for the same Workers account.
+The account needs a registered `workers.dev` subdomain for the checker trigger.
+
+- `staging` has no protection rules. The sweep needs only the Cloudflare secrets to list Workers and
+  custom domains and delete expired checkers.
+- `production` admits only `production-*` tags and has no reviewers or wait timer. The deploy token needs
+  account-level Workers Scripts Write and, on the `kofra.app` zone, Zone Read, DNS Read and Workers Routes Write.
+  Set the `MCP_CANARY_TOKEN` and `MCP_CANARY_WORKSPACE` secrets and the `MCP_HOST` variable here.
 
 ## Watching and rolling back
 

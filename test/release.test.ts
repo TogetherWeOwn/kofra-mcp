@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	deploy,
-	destroyPreview,
 	parseJsonc,
 	releaseConfig,
 	releaseSettings,
@@ -223,19 +222,12 @@ const info = {
 };
 
 describe('release settings', () => {
-	it('binds each target to its Worker, API and hostname', () => {
+	it('binds production to its Worker, API and hostname', () => {
 		expect(releaseSettings({ TARGET: 'production', MCP_HOST: 'mcp.kofra.app' })).toEqual({
 			target: 'production',
 			host: 'mcp.kofra.app',
 			worker: 'kofra-mcp-docs',
 			api: 'https://api.kofra.app'
-		});
-		expect(releaseSettings({ TARGET: 'preview', STAGE: 'pr-17' })).toEqual({
-			target: 'preview',
-			host: '',
-			preview: true,
-			worker: 'ts-kofra-mcp-pr17',
-			api: 'https://api-staging.kofra.app'
 		});
 		for (const settings of [
 			{ TARGET: 'production', MCP_HOST: HOST },
@@ -243,33 +235,11 @@ describe('release settings', () => {
 			{ TARGET: 'production', MCP_HOST: 'kofra.app' },
 			{ TARGET: 'production' },
 			{ TARGET: 'staging', MCP_HOST: HOST },
-			{ TARGET: 'preview', MCP_HOST: HOST },
-			{ TARGET: 'preview', STAGE: 'main' },
-			{ TARGET: 'preview', STAGE: 'pr-0' },
-			{ TARGET: 'preview', STAGE: 'pr-1-x' }
+			{ TARGET: 'staging', MCP_HOST: 'mcp.kofra.app' },
+			{ MCP_HOST: 'mcp.kofra.app' }
 		]) {
 			expect(() => releaseSettings(settings)).toThrow();
 		}
-	});
-
-	it('serves a preview Worker on workers.dev and production only on its Custom Domain', () => {
-		const source = parseJsonc(readFileSync('wrangler.jsonc', 'utf8'));
-		const files = ['index.js', `${'a'.repeat(40)}-content.json`];
-		expect(
-			releaseConfig(source, releaseSettings({ TARGET: 'preview', STAGE: 'pr-9' }), files)
-		).toMatchObject({
-			name: 'ts-kofra-mcp-pr9',
-			workers_dev: true,
-			preview_urls: false,
-			vars: { KOFRA_API_ORIGIN: 'https://api-staging.kofra.app' }
-		});
-		expect(
-			releaseConfig(
-				source,
-				releaseSettings({ TARGET: 'production', MCP_HOST: 'mcp.kofra.app' }),
-				files
-			)
-		).toMatchObject({ name: 'kofra-mcp-docs', workers_dev: false });
 	});
 
 	it('uploads the CI bundle unchanged with no workers.dev route', () => {
@@ -1398,31 +1368,6 @@ describe('route guard', () => {
 		} finally {
 			rmSync(bundle, { recursive: true, force: true });
 		}
-	});
-});
-
-describe('preview teardown', () => {
-	it('deletes only the preview Worker and counts one already gone as removed', async () => {
-		const account = '0'.repeat(32);
-		const cloudflare = vi.fn(async (_url: string, _init: RequestInit) =>
-			Response.json({ success: false, errors: [{ code: 10007 }] }, { status: 404 })
-		);
-		vi.stubGlobal('fetch', cloudflare);
-		const env = {
-			TARGET: 'production',
-			MCP_HOST: 'mcp.kofra.app',
-			STAGE: 'pr-9',
-			CLOUDFLARE_ACCOUNT_ID: account,
-			CLOUDFLARE_API_TOKEN: 'cloudflare-token'
-		};
-		await expect(destroyPreview(env)).resolves.toBeUndefined();
-		expect(cloudflare.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
-			`DELETE https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/ts-kofra-mcp-pr9?force=true`
-		]);
-		cloudflare.mockImplementation(async () =>
-			Response.json({ success: false, errors: [{ code: 10000 }] }, { status: 403 })
-		);
-		await expect(destroyPreview(env)).rejects.toThrow('HTTP 403');
 	});
 });
 

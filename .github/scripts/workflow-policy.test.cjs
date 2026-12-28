@@ -108,10 +108,6 @@ const literal = (block, key = "run") => {
   return body.replace(new RegExp(`^${indent} {2}`, "gm"), "");
 };
 const needs = (block) => /^ {4}needs: \[?([^\]\n]*)\]?$/m.exec(block)?.[1].split(/,\s*/) ?? [];
-const lock = (block) =>
-  /^ {4}concurrency:\n {6}group: (.+)\n {6}cancel-in-progress: false$/m
-    .exec(block)?.[1]
-    .replace(/\$\{\{ (?:github\.event\.pull_request|matrix)\.number \}\}$/, "<pr>");
 
 function run(step, env) {
   const temp = mkdtempSync(join(tmpdir(), "workflow-step-"));
@@ -161,14 +157,6 @@ test("production deploys only from a production- tag", () => {
   assert.equal(
     guard(deploy_production),
     "github.repository == 'TogetherWeOwn/kofra-mcp' && startsWith(github.ref, 'refs/tags/production-')",
-  );
-});
-
-test("previews, which run PR code with staging secrets, run only for same-repository PRs", () => {
-  const { deploy_preview } = jobs(workflow("mcp-preview.yml"));
-  assert.equal(
-    guard(deploy_preview),
-    "github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'preview')",
   );
 });
 
@@ -400,28 +388,6 @@ test("each production job checks its commit before it reads a secret", () => {
     `        continue-on-error: true\n${run}`,
   ]) {
     assert.notDeepEqual(ungatedJobs(text.replace(run, broken)), [], broken || "the gate removed");
-  }
-});
-
-test("a PR's preview deploy, teardown and teardown retry queue on one lock", () => {
-  const { deploy_preview } = jobs(workflow("mcp-preview.yml"));
-  const { cleanup_pr, sweep_pr } = jobs(workflow("mcp-preview-cleanup.yml"));
-  assert.match(lock(deploy_preview), /<pr>$/);
-  assert.deepEqual([cleanup_pr, sweep_pr].map(lock), [lock(deploy_preview), lock(deploy_preview)]);
-});
-
-test("a preview's teardown marker is cleared only after its Worker is destroyed", () => {
-  const { cleanup_pr, sweep_pr } = jobs(workflow("mcp-preview-cleanup.yml"));
-  for (const block of [cleanup_pr, sweep_pr]) {
-    const all = steps(block);
-    const destroy = all.findIndex((s) => /mcp-release\.mjs destroy/.test(s));
-    const clear = all.findIndex((s) => /--remove-label preview/.test(s));
-    assert.ok(destroy !== -1 && destroy < clear);
-    assert.doesNotMatch(
-      all[clear],
-      /always\(\)|failure\(\)|cancelled\(\)/,
-      "a failed destroy keeps the label so the scheduled retry finds the PR",
-    );
   }
 });
 
