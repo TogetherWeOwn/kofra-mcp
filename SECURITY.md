@@ -12,7 +12,7 @@ in their area.
 
 ## The model in one paragraph
 
-Anyone may call the docs endpoint and the public pages anonymously; they are read-only and hold no account data. The workspace endpoint acts only with the bearer token the caller sends and forwards it only to the Kofra API, which enforces the token's scopes. Browsers are trusted only from the exact allow-listed origins. The Cloudflare and canary credentials live only in the GitHub `staging` (PR previews) and `production` environments that the deploy and preview workflows use; none are committed.
+Anyone may call the docs endpoint and the public pages anonymously; they are read-only and hold no account data. The workspace endpoint acts only with the bearer token the caller sends and forwards it only to the Kofra API, which enforces the token's scopes. Browsers are trusted only from the exact allow-listed origins. The production deploy reads Cloudflare and canary credentials from the GitHub `production` environment. The hourly release checker sweep reads only Cloudflare credentials from `staging`.
 
 ## How to audit and triage
 
@@ -30,7 +30,7 @@ Anyone may call the docs endpoint and the public pages anonymously; they are rea
 - Check the reported commit against `main`. Reports often trail fixes.
 - Prove a finding with a failing test at the lowest layer that shows it.
   Do not run a PoC against
-  the deployed Workers on `mcp.kofra.app` and PR previews, or a real Kofra workspace or any live environment; use a dev server on seeded data.
+  the deployed Worker on `mcp.kofra.app`, a real Kofra workspace or any live environment. Use a dev server on seeded data.
 - Treat report attachments as untrusted. Extract them into an empty directory
   outside the worktree and read PoCs before running anything.
 - Fix confirmed findings rather than filing them. Keep advisory details out of
