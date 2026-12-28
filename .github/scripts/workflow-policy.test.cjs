@@ -156,11 +156,11 @@ test("the ruleset's required check needs every other CI job", () => {
 
 const guard = (block) => condition(block).replace(/\s+/g, " ").trim();
 
-test("production deploys only from main", () => {
+test("production deploys only from a production- tag", () => {
   const { deploy_production } = jobs(workflow("deploy-production.yml"));
   assert.equal(
     guard(deploy_production),
-    "github.repository == 'TogetherWeOwn/kofra-mcp' && github.ref == 'refs/heads/main'",
+    "github.repository == 'TogetherWeOwn/kofra-mcp' && startsWith(github.ref, 'refs/tags/production-')",
   );
 });
 
