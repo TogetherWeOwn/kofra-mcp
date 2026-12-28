@@ -8,20 +8,24 @@ on the pull request. This page covers that deploy, previews, and the release tag
 
 ## Deploying production
 
-- Start a deploy of the head of `main` once its `Check` is green:
+- Start a deploy of the head of `main` once its `Check` is green. Give the commit a `production-` tag of its own, then run
+  the workflow on that tag:
 
   ```sh
-  gh workflow run deploy-production.yml --ref main
+  tag=production-$(date -u +%Y%m%d-%H%M%S)
+  gh api 'repos/{owner}/{repo}/git/refs' -f ref="refs/tags/$tag" -f sha="$(gh api 'repos/{owner}/{repo}/commits/main' --jq .sha)"
+  gh workflow run deploy-production.yml --ref "$tag"
   ```
 
   Nothing else starts it. It first runs `.github/scripts/release-gate.sh`, which stops the run when `main` has moved on
-  or its `Check` has not passed. Start a new run then; a re-run keeps the old commit.
+  or its `Check` has not passed. Tag the new head and start again then; a re-run keeps the old commit.
 
 - The run then does the rest: build the Worker bundle, upload it, attach the Custom Domain,
   smoke-test the public routes and run the workspace canary. The job has a 15-minute timeout and a
   `kofra-mcp-production` concurrency key that queues, never cancels, a deploy in progress.
-- The `production` environment has one protection: it admits only `main`. No required reviewers, no wait timer.
-- The same command redeploys `main` after a variable or secret change.
+- The `production` environment has one protection: it admits only `production-*` tags and no branch, so an old run of `main`
+  that GitHub starts late cannot put an earlier version live. No required reviewers, no wait timer.
+- The same commands redeploy `main` after a variable or secret change.
 - **Rolling back.** Fix forward with a new merge, or revert the bad commit on `main`, and deploy it the same way. For an immediate undo, `wrangler rollback` restores the previous Worker version (see
   [04_worker_deploys.md](./04_worker_deploys.md#watching-and-rolling-back)). After a deploy, watch errors and health.
 
@@ -54,7 +58,7 @@ version ID in the `Kofra-MCP-Version` header.
 
 ## One-time setup
 
-1. Create the `staging` (used by previews, no protection rules) and `production` (admits only `main`) environments with the secrets
+1. Create the `staging` (used by previews, no protection rules) and `production` (admits only the tag pattern `production-*`) environments with the secrets
    and the `MCP_HOST` variable listed in [04_worker_deploys.md](./04_worker_deploys.md#environment-setup).
 2. Optional: add `DISCORD_RELEASE_WEBHOOK_URL` for announcements.
 

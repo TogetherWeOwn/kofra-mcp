@@ -41,7 +41,7 @@ Each GitHub environment (`staging`, which previews use, and `production`) holds 
 a `CLOUDFLARE_API_TOKEN` with account-level Workers Scripts Write and, on the `kofra.app` zone, Zone Read, DNS Read and Workers Routes Write, `MCP_CANARY_TOKEN`,
 `MCP_CANARY_WORKSPACE`, and the `MCP_HOST` variable. The deployment account needs a registered `workers.dev`
 subdomain for the checker trigger. Both environments use the same Workers account so the hourly sweep
-can cover both. `production` admits only `main` and has no reviewers or wait timer; `staging` has no protection rules.
+can cover both. `production` admits only `production-*` tags and has no reviewers or wait timer; `staging` has no protection rules.
 
 ## Watching and rolling back
 
