@@ -223,7 +223,19 @@ test("every downloaded release binary is checked against its pinned SHA-256 in t
   for (const { file, text } of workflows) {
     for (const step of Object.values(jobs(text)).flatMap(steps)) {
       if (!/releases\/download\//.test(step)) continue;
-      assert.match(step, /^ {10}\w+_SHA256: [0-9a-f]{64}$/m, file);
+      if (file === "codex-agent.yml") {
+        // This vendored workflow declares its three pins at workflow scope.
+        // Confirm both the exact reviewed source and each checked destination.
+        const raw = readFileSync(join(dir, file));
+        assert.equal(require("node:crypto").createHash("sha256").update(raw).digest("hex"), "27a078d2faa8548163813a7c8fa038a7181a32115ab6c51334c4e9339d49536c");
+        const env = text.split(/^jobs:/m)[0].split(/^env:\n/m)[1];
+        for (const [tool, dest] of [["NETBIRD", "netbird.tgz"], ["SWITCHER", "switcher"], ["CODEX", "codex.tgz"]]) {
+          assert.match(env, new RegExp("^  " + tool + "_SHA256: [0-9a-f]{64}$", "m"));
+          assert.ok(step.includes("$" + tool + "_SHA256  $tools/" + dest + "\n"), dest);
+        }
+      } else {
+        assert.match(step, /^ {10}\w+_SHA256: [0-9a-f]{64}$/m, file);
+      }
       assert.match(step, /sha256sum --check/, file);
     }
   }
