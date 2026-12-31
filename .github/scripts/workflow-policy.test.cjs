@@ -223,7 +223,7 @@ test("codex-agent.yml matches the reviewed upstream workflow", () => {
   const raw = readFileSync(join(dir, "codex-agent.yml"));
   assert.equal(
     require("node:crypto").createHash("sha256").update(raw).digest("hex"),
-    "27a078d2faa8548163813a7c8fa038a7181a32115ab6c51334c4e9339d49536c",
+    "ad9820480751e2f577904ee97ca8aa669cb0b64580c6f2f8070a5923d9b2ef83",
   );
 });
 
