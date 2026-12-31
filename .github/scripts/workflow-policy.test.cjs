@@ -59,7 +59,11 @@ for (const { file, text } of workflows) {
     assert.doesNotMatch(top, secretReference, "workflow-level env holds a secret");
     for (const [name, block] of Object.entries(jobs(text))) {
       if (/^ {4}uses: /m.test(block)) continue; // reusable workflow call passes secrets: explicitly
-      assert.doesNotMatch(header(block), secretReference, `${name} puts a secret in job-level config`);
+      assert.doesNotMatch(
+        header(block),
+        secretReference,
+        `${name} puts a secret in job-level config`,
+      );
     }
   });
 
@@ -545,7 +549,10 @@ test("the release gate must run and stop deployment on failure", () => {
   assert.deepEqual(ungatedJobs(otherRef), ["deploy_production"]);
   const disguised = text.replace("Deploy production Worker", "Cleanup\n        if: always()");
   assert.deepEqual(ungatedJobs(disguised), ["deploy_production"]);
-  const status = text.replace("Publish production deploy commit status", "$&\n        if: always()");
+  const status = text.replace(
+    "Publish production deploy commit status",
+    "$&\n        if: always()",
+  );
   assert.deepEqual(ungatedJobs(status), []);
 });
 
