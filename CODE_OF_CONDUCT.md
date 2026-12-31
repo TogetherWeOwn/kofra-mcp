@@ -12,4 +12,5 @@ We follow the [Contributor Covenant v2.1](https://www.contributor-covenant.org/v
   account-level abuse, use **Report abuse** on the user's profile, or
   [GitHub Support's abuse form](https://support.github.com/contact/report-abuse?category=report-abuse&report=other&report_type=unspecified).
   Do not file the complaint in a public issue or a security advisory.
-  Maintainers act (warning, temporary ban, permanent ban) and keep reports confidential.
+  Repository admins keep reports they receive confidential and may issue a
+  warning, temporary ban, or permanent ban.
