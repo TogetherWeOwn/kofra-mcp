@@ -28,6 +28,8 @@ function jobs(text) {
 
 const header = (block) => block.split(/^ {4}steps:\n/m)[0];
 const steps = (block) => block.split(/^ {6}- /m).slice(1);
+const secretReference = /secrets(?:\.|\s*\[)/i;
+const checkout = (step) => /^(?: {8})?uses: *["']?actions\/checkout@/im.test(step);
 const canWrite = (block) =>
   /contents: write|write-all|create-github-app-token|packages: write/.test(block);
 const runsProjectCode = (block) =>
@@ -54,11 +56,10 @@ for (const { file, text } of workflows) {
 
   test(`${file}: secrets reach steps, never the whole workflow or job`, () => {
     const top = text.split(/^jobs:\n/m)[0];
-    assert.doesNotMatch(top, /secrets\./, "workflow-level env holds a secret");
+    assert.doesNotMatch(top, secretReference, "workflow-level env holds a secret");
     for (const [name, block] of Object.entries(jobs(text))) {
       if (/^ {4}uses: /m.test(block)) continue; // reusable workflow call passes secrets: explicitly
-      const env = /^ {4}env:\n((?: {6}.*\n)*)/m.exec(header(block))?.[1] ?? "";
-      assert.doesNotMatch(env, /secrets\./, `${name} puts a secret in job-level env`);
+      assert.doesNotMatch(header(block), secretReference, `${name} puts a secret in job-level config`);
     }
   });
 
@@ -160,17 +161,34 @@ test("production deploys only from a production- tag", () => {
   );
 });
 
+function keepsCheckoutToken(block) {
+  return steps(block).some(
+    (step) =>
+      checkout(step) &&
+      !/^(?: {8})?with: *\n(?: {10}.*\n)* {10}persist-credentials: *false *(?:#.*)?$/m.test(step),
+  );
+}
+
 test("every job that checks out code does not keep the token unless it pushes", () => {
   for (const { file, text } of workflows) {
     for (const [name, block] of Object.entries(jobs(text))) {
-      for (const step of steps(block)) {
-        if (!/uses: actions\/checkout@/.test(step)) continue;
-        if (/persist-credentials: true/.test(step)) {
-          assert.ok(canWrite(block), `${file} ${name} keeps checkout credentials but never writes`);
-        }
+      if (!canWrite(block)) {
+        assert.ok(
+          !keepsCheckoutToken(block),
+          `${file} ${name} keeps checkout credentials but never writes`,
+        );
       }
     }
   }
+});
+
+test("checkout persists credentials by default and each checkout must opt out", () => {
+  const use = "      - uses: actions/checkout@v4\n";
+  const safe = use + "        with:\n          persist-credentials: false\n";
+  assert.ok(!keepsCheckoutToken(safe));
+  assert.ok(keepsCheckoutToken(use));
+  assert.ok(keepsCheckoutToken(safe + use + "        with:\n          fetch-depth: 0\n"));
+  assert.ok(keepsCheckoutToken(safe.replace("false", "true")));
 });
 
 test("the required check fails unless every job passed or `changes` let it skip", () => {
@@ -216,7 +234,7 @@ test("a failed build still reports the typecheck, and a failed typecheck the bui
 });
 
 test("CI runs every pull request's code, so it reads no secrets", () => {
-  assert.doesNotMatch(workflow("ci.yml"), /secrets\./);
+  assert.doesNotMatch(workflow("ci.yml"), secretReference);
 });
 
 test("codex-agent.yml matches the reviewed upstream workflow", () => {
@@ -291,14 +309,97 @@ function triggers(text) {
   return [...block.matchAll(new RegExp(`^${indent}(?:- *)?["']?(\\w+)`, "gm"))].map((m) => m[1]);
 }
 
+const productionName = /^name: *(.+)$/m.exec(workflow("deploy-production.yml"))[1]
+  .trim()
+  .replace(/^["']|["']$/g, "");
+
+function startsProduction(text) {
+  // Fold shell continuations and YAML line breaks before scanning dispatch arguments.
+  const command = text.replace(/\\?\r?\n/g, " ").replace(/\s+/g, " ");
+  const dispatch =
+    /(?:workflow run|workflows\/|workflow_id:) *(?:(?:-R|--repo|--ref)[ =]\S+ +)*["']?/g;
+  for (const match of command.matchAll(dispatch)) {
+    const target = command.slice(match.index + match[0].length);
+    if (/^deploy-[\w-]*production/i.test(target) || target.startsWith(productionName)) return true;
+  }
+  return false;
+}
+
 // A job reaches production through the environment that holds its credentials, or by starting a workflow that does.
 const reachesProduction = (text) =>
   Object.values(jobs(text)).some((block) =>
-    /production|\$\{\{/.test(/^ {4}environment:(.*\n(?: {6}.*\n)*)/m.exec(block)?.[1] ?? ""),
-  ) || /(?:workflow run|workflows\/|workflow_id:) *["']?deploy-[\w-]*production/.test(text);
+    /production|\$\{\{/i.test(/^ {4}environment:(.*(?:\n {6}.*)*)/m.exec(block)?.[1] ?? ""),
+  ) || startsProduction(text);
+
+const reaching = workflows.filter(({ text }) => reachesProduction(text));
+
+test("dispatches by filename and display name reach production", () => {
+  for (const command of [
+    "gh workflow run deploy-production.yml",
+    "gh workflow run -R owner/repo deploy-production.yml",
+    "gh workflow run --repo owner/repo deploy-production.yml",
+    "gh workflow run --ref main deploy-production.yml",
+    "gh workflow run\n          deploy-production.yml",
+    "gh workflow run --repo owner/repo --ref main \\\n          deploy-production.yml",
+    'gh workflow run "Deploy production"',
+    `gh workflow run -R owner/repo '${productionName}'`,
+    "gh api repos/owner/repo/actions/workflows/deploy-production.yml/dispatches",
+    'workflow_id: "deploy-production.yml"',
+  ]) {
+    const text = `on: push\njobs:\n  start:\n    steps:\n      - run: ${command}\n`;
+    assert.ok(reachesProduction(text), command);
+  }
+  assert.ok(!reachesProduction("gh workflow run --ref main ci.yml"));
+});
+
+function automaticActionsWrite(text) {
+  const events = triggers(text);
+  if (events.length === 1 && events[0] === "workflow_dispatch") return false;
+  return /(?:^|[ {,])["']?actions["']?: *["']?write\b|permissions: *["']?write-all\b/im.test(text);
+}
+
+function isAllowedStaleActionsCache(file, text) {
+  if (file !== "stale-needs-more-info.yml") return false;
+  const code = text.replace(/#.*/g, "");
+  if (/permissions: *["']?write-all\b/im.test(code)) return false;
+  const allSteps = Object.values(jobs(text)).flatMap(steps);
+  return (
+    allSteps.length > 0 &&
+    allSteps.every((step) => {
+      const clean = step.replace(/#.*/g, "");
+      return (
+        !/^(?: {8})?run:/m.test(clean) &&
+        /^(?: {8})?uses: *actions\/stale@[0-9a-f]{40}\b/m.test(clean)
+      );
+    })
+  );
+}
+
+test("no automatic workflow holds actions: write", () => {
+  for (const { file, text } of workflows) {
+    if (isAllowedStaleActionsCache(file, text)) continue;
+    assert.ok(!automaticActionsWrite(text), file);
+  }
+  const stale = workflow("stale-needs-more-info.yml");
+  assert.ok(isAllowedStaleActionsCache("stale-needs-more-info.yml", stale));
+  assert.ok(
+    !isAllowedStaleActionsCache(
+      "stale-needs-more-info.yml",
+      `${stale}\n      - run: gh workflow run deploy-production.yml\n`,
+    ),
+  );
+});
+
+test("actions write is restricted at workflow and job scope even with a manual trigger", () => {
+  const mixed = "on: [push, workflow_dispatch]\n";
+  assert.ok(automaticActionsWrite(mixed + "permissions:\n  actions: write\n"));
+  const job = "jobs:\n  start:\n    permissions:\n      actions: write\n";
+  assert.ok(automaticActionsWrite(mixed + job));
+  assert.ok(automaticActionsWrite(mixed + "permissions: write-all\n"));
+  assert.ok(!automaticActionsWrite("on: workflow_dispatch\npermissions: { actions: write }\n"));
+});
 
 test("only a manual run starts a workflow that can reach production", () => {
-  const reaching = workflows.filter(({ text }) => reachesProduction(text));
   assert.ok(
     reaching.some(({ file }) => file === "deploy-production.yml"),
     "deploy-production.yml is not recognized",
@@ -383,32 +484,100 @@ test("a release stops unless its commit is the head of main with a passed Check"
 // The gate counts only as a step of its own that always runs and whose failure stops the job.
 const gateStep = (step) =>
   /^ {8}run: bash \.github\/scripts\/release-gate\.sh$/m.test(step) &&
-  !/^(?: {8})?(?:if|continue-on-error):/m.test(step);
+  !/^(?: {8})?(?:if|continue-on-error|shell):/m.test(step);
+
+// Inspect the operation, so naming a deploy step "cleanup" cannot exempt it.
+function supportStep(step) {
+  const operation = /^(?: {8})?(?:run|uses):(.*(?:\n {10}.*)*)/m.exec(step)?.[1] ?? "";
+  if (/\bdeploy\b/i.test(operation) || startsProduction(step)) return false;
+  return (
+    /\b(?:rollback|maintenance|clean-?up|status|alert|notify)\b/i.test(operation) ||
+    (/actions\/github-script@/.test(operation) && /\.createCommitStatus\(/.test(step))
+  );
+}
+
+const runsAlways = (step) => /^(?: {8})?if:.*(?:\n {10}.*)*\balways\s*\(\s*\)/im.test(step);
+const checkoutWithRef = (step) => checkout(step) && /(?:^ +|[{,] *)["']?ref["']?:/im.test(step);
 
 function ungatedJobs(text) {
   return Object.entries(jobs(text))
     .filter(([, block]) => {
       const all = steps(block);
-      const secret = all.findIndex((step) => /secrets\./.test(step));
       const gate = all.findIndex(gateStep);
-      return (
-        /^ {4}continue-on-error:/m.test(header(block)) ||
-        (secret >= 0 && (gate < 0 || gate >= secret))
-      );
+      if (secretReference.test(header(block))) return true;
+      if (/^ {4}continue-on-error:/m.test(header(block))) return true;
+      if (gate >= 0 && all.some(checkoutWithRef)) return true;
+      return all.some((step, index) => {
+        if (secretReference.test(step)) {
+          if (gate < 0) return !supportStep(step);
+          if (index <= gate) return true;
+        }
+        return runsAlways(step) && !supportStep(step) && (gate >= 0 || /\bdeploy\b/i.test(step));
+      });
     })
     .map(([name]) => name);
 }
 
-test("each production job checks its commit before it reads a secret", () => {
+test("each workflow reaching production checks its commit before it reads a secret", () => {
+  for (const { file, text } of reaching) assert.deepEqual(ungatedJobs(text), [], file);
+});
+
+test("the release gate must run and stop deployment on failure", () => {
   const text = workflow("deploy-production.yml");
-  assert.deepEqual(ungatedJobs(text), []);
   const run = "        run: bash .github/scripts/release-gate.sh\n";
   for (const broken of [
     "",
     `        if: false\n${run}`,
     `        continue-on-error: true\n${run}`,
+    `        shell: bash -n {0}\n${run}`,
   ]) {
     assert.notDeepEqual(ungatedJobs(text.replace(run, broken)), [], broken || "the gate removed");
+  }
+  for (const condition of [
+    "always()",
+    "${{ always() && github.ref != '' }}",
+    ">-\n          always()",
+  ]) {
+    const changed = text.replace("id: deploy", `if: ${condition}\n        id: deploy`);
+    assert.deepEqual(ungatedJobs(changed), ["deploy_production"], condition);
+  }
+  const otherRef = text.replace("        with:", "        with:\n          ref: main");
+  assert.deepEqual(ungatedJobs(otherRef), ["deploy_production"]);
+  const disguised = text.replace("Deploy production Worker", "Cleanup\n        if: always()");
+  assert.deepEqual(ungatedJobs(disguised), ["deploy_production"]);
+  const status = text.replace("Publish production deploy commit status", "$&\n        if: always()");
+  assert.deepEqual(ungatedJobs(status), []);
+});
+
+const otherProduction = "on: workflow_dispatch\njobs:\n  other:\n    environment: production\n";
+const tokenEnv = "        env:\n          TOKEN: ${{ secrets.TOKEN }}\n";
+
+test("another production workflow cannot consume secrets before the gate", () => {
+  for (const secret of ["secrets.TOKEN", "secrets['TOKEN']", 'secrets["TOKEN"]']) {
+    const text =
+      otherProduction +
+      "    steps:\n      - name: Deploy\n" +
+      tokenEnv.replace("secrets.TOKEN", secret) +
+      "        run: deploy\n";
+    assert.ok(reachesProduction(text));
+    assert.deepEqual(ungatedJobs(text), ["other"], secret);
+  }
+  const jobSecret =
+    otherProduction +
+    "    env:\n      TOKEN: ${{ secrets.TOKEN }}\n" +
+    "    steps:\n      - name: Gate\n        run: bash .github/scripts/release-gate.sh\n";
+  assert.deepEqual(ungatedJobs(jobSecret), ["other"]);
+});
+
+test("production recovery and reporting may run even after failure", () => {
+  for (const operation of ["rollback", "maintenance", "cleanup", "clean-up", "status", "alert"]) {
+    const text =
+      otherProduction +
+      "    steps:\n      - if: always()\n" +
+      tokenEnv +
+      `        run: node tools/release/mcp-release.mjs ${operation}\n`;
+    assert.ok(reachesProduction(text));
+    assert.deepEqual(ungatedJobs(text), [], operation);
   }
 });
 
