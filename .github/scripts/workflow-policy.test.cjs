@@ -313,7 +313,8 @@ function triggers(text) {
   return [...block.matchAll(new RegExp(`^${indent}(?:- *)?["']?(\\w+)`, "gm"))].map((m) => m[1]);
 }
 
-const productionName = /^name: *(.+)$/m.exec(workflow("deploy-production.yml"))[1]
+const productionName = /^name: *(.+)$/m
+  .exec(workflow("deploy-production.yml"))[1]
   .trim()
   .replace(/^["']|["']$/g, "");
 
