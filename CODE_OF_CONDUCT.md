@@ -8,7 +8,7 @@ We follow the [Contributor Covenant v2.1](https://www.contributor-covenant.org/v
 - Enforcement: [report misconduct privately](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam).
   Open the menu on the offending content, choose **Report content** and select
   **Report to repository admins** when available. If that option is missing or a
-  maintainer is involved, report the content to GitHub Support instead. For
+  maintainer is involved, report GitHub policy violations to GitHub Support. For
   account-level abuse, use **Report abuse** on the user's profile, or
   [GitHub Support's abuse form](https://support.github.com/contact/report-abuse?category=report-abuse&report=other&report_type=unspecified).
   Do not file the complaint in a public issue or a security advisory.
