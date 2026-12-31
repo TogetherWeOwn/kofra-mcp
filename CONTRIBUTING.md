@@ -1,6 +1,6 @@
 # Contributing
 
-Kofra MCP serves Kofra's public documentation over MCP and manages workspaces with a scoped Kofra API token. The organisation-wide guide also applies: see [TogetherWeOwn/.github CONTRIBUTING.md](https://github.com/TogetherWeOwn/.github/blob/main/CONTRIBUTING.md).
+Kofra MCP serves Kofra's public documentation over MCP and manages workspaces with a scoped Kofra API token.
 
 Never commit secrets, `.env` or `.dev.vars` files, or production configuration values. Do not edit `content/` files copied from kofra-api or anything under `generated/` and `discovery/` by hand: change the source and run `tools/sync-content.mjs` or `tools/generate.mjs`.
 
@@ -14,6 +14,17 @@ Things we are explicitly NOT interested in (and we will auto close):
 - Hand edits to copied or generated documentation
 - Tools that do more than the Kofra API allows, or that store account data
 - New transports, runtimes or storage
+
+## Shared contribution practices
+
+Work on a branch and open a pull request. This repository uses squash merges. Describe what changed, why, and how you tested it.
+
+In every repo, public or private, keep internal tracker ids, instance links, internal
+hostnames, private-network addresses, emails, agent names and secrets out of titles,
+bodies, branch names, commit messages, comments, issues and release notes. Link public
+GitHub issues (`Fixes #123`) or describe the problem in your own words.
+
+Report vulnerabilities privately as described in the [security policy](.github/SECURITY.md). Use GitHub's private report form for vulnerabilities. Keep secrets, credentials, and customer data out of public reports, including redacted-looking fragments. If you accidentally disclose sensitive material, tell the maintainers in a private report without repeating the material.
 
 ## The best way to help
 
