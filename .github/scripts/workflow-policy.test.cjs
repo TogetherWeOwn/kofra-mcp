@@ -219,11 +219,32 @@ test("CI runs every pull request's code, so it reads no secrets", () => {
   assert.doesNotMatch(workflow("ci.yml"), /secrets\./);
 });
 
+test("codex-agent.yml matches the reviewed upstream workflow", () => {
+  const raw = readFileSync(join(dir, "codex-agent.yml"));
+  assert.equal(
+    require("node:crypto").createHash("sha256").update(raw).digest("hex"),
+    "27a078d2faa8548163813a7c8fa038a7181a32115ab6c51334c4e9339d49536c",
+  );
+});
+
 test("every downloaded release binary is checked against its pinned SHA-256 in the same step", () => {
   for (const { file, text } of workflows) {
     for (const step of Object.values(jobs(text)).flatMap(steps)) {
       if (!/releases\/download\//.test(step)) continue;
-      assert.match(step, /^ {10}\w+_SHA256: [0-9a-f]{64}$/m, file);
+      if (file === "codex-agent.yml") {
+        // This vendored workflow declares its three pins at workflow scope.
+        const env = text.split(/^jobs:/m)[0].split(/^env:\n/m)[1];
+        for (const [tool, dest] of [
+          ["NETBIRD", "netbird.tgz"],
+          ["SWITCHER", "switcher"],
+          ["CODEX", "codex.tgz"],
+        ]) {
+          assert.match(env, new RegExp("^  " + tool + "_SHA256: [0-9a-f]{64}$", "m"));
+          assert.ok(step.includes("$" + tool + "_SHA256  $tools/" + dest + "\n"), dest);
+        }
+      } else {
+        assert.match(step, /^ {10}\w+_SHA256: [0-9a-f]{64}$/m, file);
+      }
       assert.match(step, /sha256sum --check/, file);
     }
   }
