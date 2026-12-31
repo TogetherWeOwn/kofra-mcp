@@ -19,7 +19,7 @@ catalog:
 overrides:
   # Keep transitive ws 8.x dependencies on the patched release.
   "ws@>=8.0.0 <8.23.4": 8.23.4
-  # vp test supplies vitest; a second copy breaks @effect/vitest in the oxlint plugin tests.
+  # Both suites use the root Vitest instance. A second copy breaks @effect/vitest.
   "@effect/vitest>vitest": "-"
 
 # Unmet peers fail resolution, so a pin outside a dependency's peer range is
