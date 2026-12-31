@@ -13,13 +13,13 @@ catalog:
   "@effect/vitest": 4.2.0
   "@types/node": 24.12.4
   effect: 4.2.0
-  vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
-  vite-plus: 1.8.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
+  vite-plus: 1.12.0
 
 overrides:
-  # GHSA-37g9-w4hg-h9qr: miniflare pins a vulnerable ws.
-  "miniflare>ws@8.21.0": 8.23.0
-  # vp test supplies vitest; a second copy breaks @effect/vitest in the oxlint plugin tests.
+  # Keep transitive ws 8.x dependencies on the patched release.
+  "ws@>=8.0.0 <8.23.4": 8.23.4
+  # Both suites use the root Vitest instance. A second copy breaks @effect/vitest.
   "@effect/vitest>vitest": "-"
 
 # Unmet peers fail resolution, so a pin outside a dependency's peer range is
