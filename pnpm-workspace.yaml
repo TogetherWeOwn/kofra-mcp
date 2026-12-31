@@ -17,8 +17,8 @@ catalog:
   vite-plus: 1.8.0
 
 overrides:
-  # GHSA-37g9-w4hg-h9qr: miniflare pins a vulnerable ws.
-  "miniflare>ws@8.21.0": 8.23.0
+  # Keep transitive ws 8.x dependencies on the patched release.
+  "ws@>=8.0.0 <8.23.4": 8.23.4
   # vp test supplies vitest; a second copy breaks @effect/vitest in the oxlint plugin tests.
   "@effect/vitest>vitest": "-"
 
