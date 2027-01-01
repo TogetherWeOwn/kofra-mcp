@@ -92,7 +92,7 @@ function indentedBlocks(text, keyName, indent) {
 }
 
 const secretReference =
-  /\bsecrets(?:\.|\s*\[)|\$\{\{(?:[^}]|\}(?!\}))*\bsecrets\b|\btoJSON\s*\(\s*secrets\s*\)|^(?: {4,8})?["']?if["']?:[^\n]*\bsecrets\b/im;
+  /(?<!\.)\bsecrets(?:\.|\s*\[)|\$\{\{(?:[^}]|\}(?!\}))*(?<!\.)\bsecrets\b|\btoJSON\s*\(\s*secrets\s*\)|^(?: {4,8})?["']?if["']?:[^\n]*(?<!\.)\bsecrets\b/im;
 const checkout = (step) => /(?:^ *|[{,] *)["']?uses["']?: *["']?actions\/checkout@/im.test(step);
 const canWrite = (block) =>
   /contents: write|write-all|create-github-app-token|packages: write/.test(block);
@@ -230,6 +230,22 @@ test("production deploys only from a production- tag", () => {
   );
 });
 
+function flowWithBodies(step) {
+  const bodies = [];
+  for (const m of step.matchAll(/(?:^ *|[{,]\s*)["']?with["']?:\s*\{/gim)) {
+    let depth = 1;
+    let i = m.index + m[0].length;
+    const start = i;
+    while (i < step.length && depth > 0) {
+      if (step[i] === "{") depth++;
+      else if (step[i] === "}") depth--;
+      i++;
+    }
+    if (depth === 0) bodies.push(step.slice(start, i - 1));
+  }
+  return bodies;
+}
+
 function optsOutOfCheckoutToken(step) {
   for (const body of indentedBlocks(step, "with", 8)) {
     if (
@@ -238,8 +254,8 @@ function optsOutOfCheckoutToken(step) {
       return true;
     }
   }
-  return /(?:^ *|[{,]\s*)["']?with["']?:\s*\{(?:[^}]*,)?\s*["']?persist-credentials["']?:\s*(?:"false"|'false'|false)\s*(?=[,}])/im.test(
-    step,
+  return flowWithBodies(step).some((body) =>
+    /(?:^|,)\s*["']?persist-credentials["']?:\s*(?:"false"|'false'|false)\s*(?=$|,)/im.test(body),
   );
 }
 
@@ -298,6 +314,11 @@ test("checkout persists credentials by default and each checkout must opt out", 
   assert.ok(
     !keepsCheckoutToken(
       `      - {uses: actions/checkout@${sha}, with: {fetch-depth: 0,\n          persist-credentials: 'false'}}\n`,
+    ),
+  );
+  assert.ok(
+    !keepsCheckoutToken(
+      `      - {uses: actions/checkout@${sha}, with: {ref: "\${{ github.sha }}", persist-credentials: "false"}}\n`,
     ),
   );
   const nonCheckoutFlow = `      - {uses: actions/setup-node@${sha}}\n`;
@@ -842,7 +863,8 @@ function runsAfterFailure(step) {
   if (!m) return false;
   const expr = (m[1] ?? m[2] ?? "").replace(/\s+/g, " ");
   if (/\balways\s*\(\s*\)/i.test(expr)) return true;
-  if (/(?<![!\w])failure\s*\(\s*\)/i.test(expr)) return true;
+  const withoutNegatedFailure = expr.replace(/!\s*failure\s*\(\s*\)/gi, "");
+  if (/\bfailure\s*\(\s*\)/i.test(withoutNegatedFailure)) return true;
   if (
     /\bcancelled\s*\(\s*\)/i.test(expr) &&
     !/(?:\bsuccess\s*\(\s*\)|!\s*failure\s*\(\s*\))/i.test(expr)
@@ -938,6 +960,16 @@ test("the release gate must run and stop deployment on failure", () => {
     "$&\n        if: always()",
   );
   assert.deepEqual(ungatedJobs(status, "deploy-production.yml"), []);
+  const negatedFailureWithSpace = text.replace(
+    "id: deploy",
+    "if: ${{ ! failure() && !cancelled() }}\n        id: deploy",
+  );
+  assert.deepEqual(ungatedJobs(negatedFailureWithSpace, "deploy-production.yml"), []);
+  const varsNamedSecrets =
+    otherProduction +
+    "    env:\n      FLAG: ${{ vars.SECRETS }}\n" +
+    "    steps:\n      - name: Gate\n        run: bash .github/scripts/release-gate.sh\n";
+  assert.deepEqual(ungatedJobs(varsNamedSecrets, "deploy-production.yml"), []);
   const ungatedSupportOnDeploy =
     otherProduction +
     "    steps:\n      - if: always()\n" +
