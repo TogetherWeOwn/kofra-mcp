@@ -167,7 +167,7 @@ test("production deploys only from a production- tag", () => {
 
 const optsOutOfCheckoutToken = (step) =>
   /^(?: {8})?with: *\n(?: {10}.*\n)* {10}persist-credentials: *false *(?:#.*)?$/m.test(step) ||
-  /(?:^ *|[{,] *)["']?with["']?: *\{(?:[^}]*,)? *["']?persist-credentials["']?: *false *(?=[,}])/im.test(
+  /(?:^ *|[{,]\s*)["']?with["']?:\s*\{(?:[^}]*,)?\s*["']?persist-credentials["']?:\s*false\s*(?=[,}])/im.test(
     step,
   );
 
@@ -205,6 +205,11 @@ test("checkout persists credentials by default and each checkout must opt out", 
   assert.ok(
     !keepsCheckoutToken(
       `      - {uses: actions/checkout@${sha}, with: {persist-credentials: false}}\n`,
+    ),
+  );
+  assert.ok(
+    !keepsCheckoutToken(
+      `      - {uses: actions/checkout@${sha}, with: {fetch-depth: 0,\n          persist-credentials: false}}\n`,
     ),
   );
   const nonCheckoutFlow = `      - {uses: actions/setup-node@${sha}}\n`;
@@ -512,7 +517,7 @@ function githubScriptStatusOnly(step) {
   const script = /^(?: {10})script:(.*(?:\n(?: {12}.*|$))*)/m.exec(step)?.[1] ?? "";
   if (!/\.createCommitStatus\(/.test(script)) return false;
   if (
-    /\b(?:child_process|exec|execSync|execFile|execFileSync|spawn|spawnSync|fork|require|import|fetch|mcp-release|wrangler|createWorkflowDispatch)\b/i.test(
+    /(?:\b(?:child_process|mcp-release|wrangler|createWorkflowDispatch)\b|\b(?:exec(?:Sync|File|FileSync)?|spawn(?:Sync)?|fork|require|fetch)\s*\(|\bimport\s*(?:\(|[\w*{"']))/i.test(
       script,
     )
   ) {
@@ -654,6 +659,17 @@ test("production recovery and reporting may run even after failure", () => {
     '            execFileSync("node", ["tools/release/mcp-release.mjs", "deploy"]);\n' +
     "            await github.rest.repos.createCommitStatus({ state: 'success' });\n";
   assert.deepEqual(ungatedJobs(disguisedScript, "rollback-production.yml"), ["other"]);
+  const statusWithFetchWord =
+    otherProduction +
+    "    steps:\n" +
+    "      - name: Gate\n" +
+    "        run: bash .github/scripts/release-gate.sh\n" +
+    "      - if: always()\n" +
+    "        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd\n" +
+    "        with:\n" +
+    "          script: |\n" +
+    '            await github.rest.repos.createCommitStatus({ state: "success", description: "Cleanup complete before next fetch" });\n';
+  assert.deepEqual(ungatedJobs(statusWithFetchWord, "deploy-production.yml"), []);
 });
 
 test("setup-ci-deps saves the Vite+ toolchain before it installs project code", () => {
