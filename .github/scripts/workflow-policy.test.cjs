@@ -29,7 +29,7 @@ function jobs(text) {
 const header = (block) => block.split(/^ {4}steps:\n/m)[0];
 const steps = (block) => block.split(/^ {6}- /m).slice(1);
 const secretReference = /secrets(?:\.|\s*\[)/i;
-const checkout = (step) => /^(?: {8})?uses: *["']?actions\/checkout@/im.test(step);
+const checkout = (step) => /(?:^ *|[{,] *)["']?uses["']?: *["']?actions\/checkout@/im.test(step);
 const canWrite = (block) =>
   /contents: write|write-all|create-github-app-token|packages: write/.test(block);
 const runsProjectCode = (block) =>
@@ -165,12 +165,14 @@ test("production deploys only from a production- tag", () => {
   );
 });
 
-function keepsCheckoutToken(block) {
-  return steps(block).some(
-    (step) =>
-      checkout(step) &&
-      !/^(?: {8})?with: *\n(?: {10}.*\n)* {10}persist-credentials: *false *(?:#.*)?$/m.test(step),
+const optsOutOfCheckoutToken = (step) =>
+  /^(?: {8})?with: *\n(?: {10}.*\n)* {10}persist-credentials: *false *(?:#.*)?$/m.test(step) ||
+  /(?:^ *|[{,] *)["']?with["']?: *\{[^}]*(?:^|[{,] *)["']?persist-credentials["']?: *false *(?=[,}])/im.test(
+    step,
   );
+
+function keepsCheckoutToken(block) {
+  return steps(block).some((step) => checkout(step) && !optsOutOfCheckoutToken(step));
 }
 
 test("every job that checks out code does not keep the token unless it pushes", () => {
@@ -193,6 +195,21 @@ test("checkout persists credentials by default and each checkout must opt out", 
   assert.ok(keepsCheckoutToken(use));
   assert.ok(keepsCheckoutToken(safe + use + "        with:\n          fetch-depth: 0\n"));
   assert.ok(keepsCheckoutToken(safe.replace("false", "true")));
+  const sha = "d23441a48e516b6c34aea4fa41551a30e30af803";
+  assert.ok(
+    keepsCheckoutToken(
+      `      - {uses: actions/checkout@${sha}, with: {persist-credentials: true}}\n`,
+    ),
+  );
+  assert.ok(keepsCheckoutToken(`      - {uses: actions/checkout@${sha}}\n`));
+  assert.ok(
+    !keepsCheckoutToken(
+      `      - {uses: actions/checkout@${sha}, with: {persist-credentials: false}}\n`,
+    ),
+  );
+  const nonCheckoutFlow = `      - {uses: actions/setup-node@${sha}}\n`;
+  assert.ok(!checkout(steps(nonCheckoutFlow)[0]));
+  assert.ok(!keepsCheckoutToken(nonCheckoutFlow));
 });
 
 test("the required check fails unless every job passed or `changes` let it skip", () => {
@@ -491,13 +508,26 @@ const gateStep = (step) =>
   /^ {8}run: bash \.github\/scripts\/release-gate\.sh$/m.test(step) &&
   !/^(?: {8})?(?:if|continue-on-error|shell):/m.test(step);
 
+function githubScriptStatusOnly(step) {
+  const script = /^(?: {10})script:(.*(?:\n(?: {12}.*|$))*)/m.exec(step)?.[1] ?? "";
+  if (!/\.createCommitStatus\(/.test(script)) return false;
+  if (
+    /\b(?:child_process|exec|execSync|execFile|execFileSync|spawn|spawnSync|fork|require|import|fetch|mcp-release|wrangler|createWorkflowDispatch)\b/i.test(
+      script,
+    )
+  ) {
+    return false;
+  }
+  return !secretReference.test(step);
+}
+
 // Inspect the operation, so naming a deploy step "cleanup" cannot exempt it.
 function supportStep(step) {
   const operation = /^(?: {8})?(?:run|uses):(.*(?:\n {10}.*)*)/m.exec(step)?.[1] ?? "";
   if (/\bdeploy\b/i.test(operation) || startsProduction(step)) return false;
   return (
     /\b(?:rollback|maintenance|clean-?up|status|alert|notify)\b/i.test(operation) ||
-    (/actions\/github-script@/.test(operation) && /\.createCommitStatus\(/.test(step))
+    (/actions\/github-script@/.test(operation) && githubScriptStatusOnly(step))
   );
 }
 
@@ -613,6 +643,17 @@ test("production recovery and reporting may run even after failure", () => {
     assert.deepEqual(ungatedJobs(standalone, "rollback-production.yml"), [], operation);
     assert.deepEqual(ungatedJobs(standalone, "deploy-alt.yml"), ["other"], operation);
   }
+  const disguisedScript =
+    otherProduction +
+    "    steps:\n" +
+    "      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd\n" +
+    tokenEnv +
+    "        with:\n" +
+    "          script: |\n" +
+    '            const { execFileSync } = require("node:child_process");\n' +
+    '            execFileSync("node", ["tools/release/mcp-release.mjs", "deploy"]);\n' +
+    "            await github.rest.repos.createCommitStatus({ state: 'success' });\n";
+  assert.deepEqual(ungatedJobs(disguisedScript, "rollback-production.yml"), ["other"]);
 });
 
 test("setup-ci-deps saves the Vite+ toolchain before it installs project code", () => {
