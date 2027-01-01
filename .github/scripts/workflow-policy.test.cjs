@@ -167,7 +167,7 @@ test("production deploys only from a production- tag", () => {
 
 const optsOutOfCheckoutToken = (step) =>
   /^(?: {8})?with: *\n(?: {10}.*\n)* {10}persist-credentials: *false *(?:#.*)?$/m.test(step) ||
-  /(?:^ *|[{,] *)["']?with["']?: *\{[^}]*(?:^|[{,] *)["']?persist-credentials["']?: *false *(?=[,}])/im.test(
+  /(?:^ *|[{,] *)["']?with["']?: *\{(?:[^}]*,)? *["']?persist-credentials["']?: *false *(?=[,}])/im.test(
     step,
   );
 
