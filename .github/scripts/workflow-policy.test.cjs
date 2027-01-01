@@ -504,7 +504,11 @@ function supportStep(step) {
 const runsAlways = (step) => /^(?: {8})?if:.*(?:\n {10}.*)*\balways\s*\(\s*\)/im.test(step);
 const checkoutWithRef = (step) => checkout(step) && /(?:^ +|[{,] *)["']?ref["']?:/im.test(step);
 
-function ungatedJobs(text) {
+const rollbackOrMaintenanceWorkflow = (file) =>
+  /^(?:rollback|maintenance)(?:[-_.]|\.ya?ml$)|-(?:rollback|maintenance)\.ya?ml$/i.test(file);
+
+function ungatedJobs(text, file = "") {
+  const allowUngatedSupport = rollbackOrMaintenanceWorkflow(file);
   return Object.entries(jobs(text))
     .filter(([, block]) => {
       const all = steps(block);
@@ -514,7 +518,7 @@ function ungatedJobs(text) {
       if (gate >= 0 && all.some(checkoutWithRef)) return true;
       return all.some((step, index) => {
         if (secretReference.test(step)) {
-          if (gate < 0) return !supportStep(step);
+          if (gate < 0) return !(allowUngatedSupport && supportStep(step));
           if (index <= gate) return true;
         }
         return runsAlways(step) && !supportStep(step) && (gate >= 0 || /\bdeploy\b/i.test(step));
@@ -524,7 +528,7 @@ function ungatedJobs(text) {
 }
 
 test("each workflow reaching production checks its commit before it reads a secret", () => {
-  for (const { file, text } of reaching) assert.deepEqual(ungatedJobs(text), [], file);
+  for (const { file, text } of reaching) assert.deepEqual(ungatedJobs(text, file), [], file);
 });
 
 test("the release gate must run and stop deployment on failure", () => {
@@ -536,7 +540,11 @@ test("the release gate must run and stop deployment on failure", () => {
     `        continue-on-error: true\n${run}`,
     `        shell: bash -n {0}\n${run}`,
   ]) {
-    assert.notDeepEqual(ungatedJobs(text.replace(run, broken)), [], broken || "the gate removed");
+    assert.notDeepEqual(
+      ungatedJobs(text.replace(run, broken), "deploy-production.yml"),
+      [],
+      broken || "the gate removed",
+    );
   }
   for (const condition of [
     "always()",
@@ -544,17 +552,27 @@ test("the release gate must run and stop deployment on failure", () => {
     ">-\n          always()",
   ]) {
     const changed = text.replace("id: deploy", `if: ${condition}\n        id: deploy`);
-    assert.deepEqual(ungatedJobs(changed), ["deploy_production"], condition);
+    assert.deepEqual(
+      ungatedJobs(changed, "deploy-production.yml"),
+      ["deploy_production"],
+      condition,
+    );
   }
   const otherRef = text.replace("        with:", "        with:\n          ref: main");
-  assert.deepEqual(ungatedJobs(otherRef), ["deploy_production"]);
+  assert.deepEqual(ungatedJobs(otherRef, "deploy-production.yml"), ["deploy_production"]);
   const disguised = text.replace("Deploy production Worker", "Cleanup\n        if: always()");
-  assert.deepEqual(ungatedJobs(disguised), ["deploy_production"]);
+  assert.deepEqual(ungatedJobs(disguised, "deploy-production.yml"), ["deploy_production"]);
   const status = text.replace(
     "Publish production deploy commit status",
     "$&\n        if: always()",
   );
-  assert.deepEqual(ungatedJobs(status), []);
+  assert.deepEqual(ungatedJobs(status, "deploy-production.yml"), []);
+  const ungatedSupportOnDeploy =
+    otherProduction +
+    "    steps:\n      - if: always()\n" +
+    tokenEnv +
+    "        run: node tools/release/mcp-release.mjs alert\n";
+  assert.deepEqual(ungatedJobs(ungatedSupportOnDeploy, "deploy-production.yml"), ["other"]);
 });
 
 const otherProduction = "on: workflow_dispatch\njobs:\n  other:\n    environment: production\n";
@@ -568,24 +586,32 @@ test("another production workflow cannot consume secrets before the gate", () =>
       tokenEnv.replace("secrets.TOKEN", secret) +
       "        run: deploy\n";
     assert.ok(reachesProduction(text));
-    assert.deepEqual(ungatedJobs(text), ["other"], secret);
+    assert.deepEqual(ungatedJobs(text, "deploy-alt.yml"), ["other"], secret);
   }
   const jobSecret =
     otherProduction +
     "    env:\n      TOKEN: ${{ secrets.TOKEN }}\n" +
     "    steps:\n      - name: Gate\n        run: bash .github/scripts/release-gate.sh\n";
-  assert.deepEqual(ungatedJobs(jobSecret), ["other"]);
+  assert.deepEqual(ungatedJobs(jobSecret, "deploy-alt.yml"), ["other"]);
 });
 
 test("production recovery and reporting may run even after failure", () => {
   for (const operation of ["rollback", "maintenance", "cleanup", "clean-up", "status", "alert"]) {
-    const text =
+    const gated =
+      otherProduction +
+      "    steps:\n      - name: Gate\n        run: bash .github/scripts/release-gate.sh\n      - if: always()\n" +
+      tokenEnv +
+      `        run: node tools/release/mcp-release.mjs ${operation}\n`;
+    assert.ok(reachesProduction(gated));
+    assert.deepEqual(ungatedJobs(gated, "deploy-production.yml"), [], operation);
+
+    const standalone =
       otherProduction +
       "    steps:\n      - if: always()\n" +
       tokenEnv +
       `        run: node tools/release/mcp-release.mjs ${operation}\n`;
-    assert.ok(reachesProduction(text));
-    assert.deepEqual(ungatedJobs(text), [], operation);
+    assert.deepEqual(ungatedJobs(standalone, "rollback-production.yml"), [], operation);
+    assert.deepEqual(ungatedJobs(standalone, "deploy-alt.yml"), ["other"], operation);
   }
 });
 
