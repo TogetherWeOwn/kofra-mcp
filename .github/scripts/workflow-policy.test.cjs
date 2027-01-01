@@ -16,22 +16,87 @@ const actions = readdirSync(actionsDir).map((name) => ({
   text: uncommented(join(actionsDir, name, "action.yml")),
 }));
 
+function workflowTop(text) {
+  const match = /^jobs:\s*(?:#.*)?\n/m.exec(text);
+  if (!match) return text;
+  const before = text.slice(0, match.index);
+  const afterJobs = text.slice(match.index + match[0].length);
+  const nextTop = afterJobs.search(/^[^\s#]/m);
+  return nextTop === -1 ? before : before + afterJobs.slice(nextTop);
+}
+
 function jobs(text) {
-  const body = text.split(/^jobs:\n/m)[1] ?? "";
+  const match = /^jobs:\s*(?:#.*)?\n/m.exec(text);
+  if (!match) return {};
+  const after = text.slice(match.index + match[0].length);
+  const nextTop = after.search(/^[^\s#]/m);
+  const body = nextTop === -1 ? after : after.slice(0, nextTop);
   const found = {};
-  for (const block of body.split(/^(?=  [\w-]+:\n)/m)) {
-    const name = /^  ([\w-]+):\n/.exec(block)?.[1];
+  for (const block of body.split(/^(?=  ["']?[\w-]+["']?:\s*(?:#.*)?\n)/m)) {
+    const name = /^  ["']?([\w-]+)["']?:\s*(?:#.*)?\n/.exec(block)?.[1];
     if (name) found[name] = block;
   }
   return found;
 }
 
-const header = (block) => block.split(/^ {4}steps:\n/m)[0];
-const steps = (block) => block.split(/^ {6}- /m).slice(1);
-const secretReference = /secrets(?:\.|\s*\[)/i;
+// Return every job-level line outside `steps:`, regardless of whether keys appear before or after `steps:`.
+function jobConfig(block) {
+  const lines = block.split("\n");
+  const out = [];
+  let inSteps = false;
+  for (const line of lines) {
+    if (/^ {4}["']?steps["']?:\s*(?:#.*)?$/.test(line)) {
+      inSteps = true;
+      continue;
+    }
+    if (inSteps && /^ {4}["']?[\w-]+["']?:/.test(line)) {
+      inSteps = false;
+    }
+    if (!inSteps) out.push(line);
+  }
+  return out.join("\n");
+}
+
+const header = jobConfig;
+
+function steps(block) {
+  const match = /^ {4}["']?steps["']?:\s*(?:#.*)?\n/m.exec(block);
+  if (!match) {
+    return /^ {6}- /m.test(block) ? block.split(/^ {6}- /m).slice(1) : [];
+  }
+  const rest = block.slice(match.index + match[0].length);
+  const end = rest.search(/^ {4}["']?[\w-]+["']?:/m);
+  const body = end === -1 ? rest : rest.slice(0, end);
+  return body.split(/^ {6}- /m).slice(1);
+}
+
+function indentedBlocks(text, keyName, indent) {
+  const lines = text.split("\n");
+  const keyRe = new RegExp(`^(?: {${indent}})?["']?${keyName}["']?:\\s*(?:#.*)?$`);
+  const exactRe = new RegExp(`^ {${indent}}["']?${keyName}["']?:\\s*(?:#.*)?$`);
+  const matcher = indent === 8 ? keyRe : exactRe;
+  const results = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!matcher.test(lines[i])) continue;
+    const body = [];
+    for (let j = i + 1; j < lines.length; j++) {
+      if (lines[j].trim() === "" || lines[j].startsWith(" ".repeat(indent + 1))) {
+        body.push(lines[j]);
+      } else {
+        break;
+      }
+    }
+    results.push(body.join("\n"));
+  }
+  return results;
+}
+
+const secretReference =
+  /\bsecrets(?:\.|\s*\[)|\$\{\{(?:[^}]|\}(?!\}))*\bsecrets\b|\btoJSON\s*\(\s*secrets\s*\)|^(?: {4,8})?["']?if["']?:[^\n]*\bsecrets\b/im;
 const checkout = (step) => /(?:^ *|[{,] *)["']?uses["']?: *["']?actions\/checkout@/im.test(step);
 const canWrite = (block) =>
   /contents: write|write-all|create-github-app-token|packages: write/.test(block);
+const pushesWithGit = (block) => /\bgit\s+push\b/.test(block);
 const runsProjectCode = (block) =>
   /setup-ci-deps|setup-vp@|\b(?:vp|pnpm|npm|npx|yarn|bun|cargo|uv|pip|poetry|go|make) (?:install|i|ci|run|build|test|exec|sync|get|generate)\b/.test(
     block,
@@ -55,10 +120,10 @@ for (const { file, text } of workflows) {
   });
 
   test(`${file}: secrets reach steps, never the whole workflow or job`, () => {
-    const top = text.split(/^jobs:\n/m)[0];
+    const top = workflowTop(text);
     assert.doesNotMatch(top, secretReference, "workflow-level env holds a secret");
     for (const [name, block] of Object.entries(jobs(text))) {
-      if (/^ {4}uses: /m.test(block)) continue; // reusable workflow call passes secrets: explicitly
+      if (/^ {4}["']?uses["']?: /m.test(header(block))) continue; // reusable workflow call passes secrets: explicitly
       assert.doesNotMatch(
         header(block),
         secretReference,
@@ -165,11 +230,18 @@ test("production deploys only from a production- tag", () => {
   );
 });
 
-const optsOutOfCheckoutToken = (step) =>
-  /^(?: {8})?with: *\n(?: {10}.*\n)* {10}persist-credentials: *false *(?:#.*)?$/m.test(step) ||
-  /(?:^ *|[{,]\s*)["']?with["']?:\s*\{(?:[^}]*,)?\s*["']?persist-credentials["']?:\s*false\s*(?=[,}])/im.test(
+function optsOutOfCheckoutToken(step) {
+  for (const body of indentedBlocks(step, "with", 8)) {
+    if (
+      /^ {10,}["']?persist-credentials["']?:\s*(?:"false"|'false'|false)\s*(?:#.*)?$/im.test(body)
+    ) {
+      return true;
+    }
+  }
+  return /(?:^ *|[{,]\s*)["']?with["']?:\s*\{(?:[^}]*,)?\s*["']?persist-credentials["']?:\s*(?:"false"|'false'|false)\s*(?=[,}])/im.test(
     step,
   );
+}
 
 function keepsCheckoutToken(block) {
   return steps(block).some((step) => checkout(step) && !optsOutOfCheckoutToken(step));
@@ -178,10 +250,10 @@ function keepsCheckoutToken(block) {
 test("every job that checks out code does not keep the token unless it pushes", () => {
   for (const { file, text } of workflows) {
     for (const [name, block] of Object.entries(jobs(text))) {
-      if (!canWrite(block)) {
+      if (!(canWrite(block) && pushesWithGit(block))) {
         assert.ok(
           !keepsCheckoutToken(block),
-          `${file} ${name} keeps checkout credentials but never writes`,
+          `${file} ${name} keeps checkout credentials but never pushes with git`,
         );
       }
     }
@@ -192,6 +264,17 @@ test("checkout persists credentials by default and each checkout must opt out", 
   const use = "      - uses: actions/checkout@v4\n";
   const safe = use + "        with:\n          persist-credentials: false\n";
   assert.ok(!keepsCheckoutToken(safe));
+  assert.ok(!keepsCheckoutToken(safe + "          fetch-depth: 0\n"));
+  assert.ok(
+    !keepsCheckoutToken(
+      use + '        with:\n          persist-credentials: "false"\n          fetch-depth: 0\n',
+    ),
+  );
+  assert.ok(
+    !keepsCheckoutToken(
+      use + "        with:\n          fetch-depth: 0\n          persist-credentials: 'false'\n",
+    ),
+  );
   assert.ok(keepsCheckoutToken(use));
   assert.ok(keepsCheckoutToken(safe + use + "        with:\n          fetch-depth: 0\n"));
   assert.ok(keepsCheckoutToken(safe.replace("false", "true")));
@@ -209,7 +292,12 @@ test("checkout persists credentials by default and each checkout must opt out", 
   );
   assert.ok(
     !keepsCheckoutToken(
-      `      - {uses: actions/checkout@${sha}, with: {fetch-depth: 0,\n          persist-credentials: false}}\n`,
+      `      - {uses: actions/checkout@${sha}, with: {persist-credentials: "false", fetch-depth: 0}}\n`,
+    ),
+  );
+  assert.ok(
+    !keepsCheckoutToken(
+      `      - {uses: actions/checkout@${sha}, with: {fetch-depth: 0,\n          persist-credentials: 'false'}}\n`,
     ),
   );
   const nonCheckoutFlow = `      - {uses: actions/setup-node@${sha}}\n`;
@@ -340,66 +428,206 @@ const productionName = /^name: *(.+)$/m
   .trim()
   .replace(/^["']|["']$/g, "");
 
+function tokenizeShellCommand(str) {
+  const tokens = [];
+  let i = 0;
+  while (i < str.length) {
+    while (i < str.length && /[ \t]/.test(str[i])) i++;
+    if (i >= str.length || str[i] === "\n" || str[i] === ";" || str[i] === "|") break;
+    if (str[i] === "&" && str[i + 1] === "&") break;
+    let value = "";
+    let quoted = false;
+    while (i < str.length && !/[ \t\n;|]/.test(str[i])) {
+      if (str[i] === "&" && str[i + 1] === "&") break;
+      if (str[i] === "'" || str[i] === '"') {
+        const quote = str[i++];
+        quoted = true;
+        while (i < str.length && str[i] !== quote) {
+          if (quote === '"' && str[i] === "\\" && i + 1 < str.length) i++;
+          value += str[i++];
+        }
+        if (i < str.length && str[i] === quote) i++;
+      } else {
+        value += str[i++];
+      }
+    }
+    tokens.push({ value, quoted });
+  }
+  return tokens;
+}
+
+function isProductionTarget(raw, { quoted = true } = {}) {
+  const target = raw.trim().replace(/^["']|["']$/g, "");
+  if (!target) return true; // fail closed on empty or unparseable dispatch target
+  if (/^deploy-[\w-]*production/i.test(target) || target.startsWith(productionName)) return true;
+  if (/^\d+$/.test(target)) return true; // numeric workflow ID
+  if (/\$/.test(target)) return true; // shell variable or GitHub expression
+  if (!quoted && !/^[\w.-]+\.ya?ml$/i.test(target)) return true; // unquoted JS/dynamic identifier
+  return false;
+}
+
+function workflowRunTarget(afterRun) {
+  const valueFlags = new Set(["-R", "--repo", "-r", "--ref", "-f", "--raw-field", "-F", "--field"]);
+  const boolFlags = new Set(["--json", "-h", "--help"]);
+  const parseTokens = (tokens) => {
+    for (let i = 0; i < tokens.length; i++) {
+      const { value, quoted } = tokens[i];
+      if (!quoted && value === "--") return tokens[i + 1] ?? null;
+      if (!quoted && valueFlags.has(value)) {
+        i++;
+        continue;
+      }
+      if (
+        !quoted &&
+        (/^(?:--repo|--ref|--raw-field|--field)=/.test(value) ||
+          /^-[RrfF].+/.test(value) ||
+          boolFlags.has(value))
+      ) {
+        continue;
+      }
+      return tokens[i];
+    }
+    return null;
+  };
+  const sameLine = parseTokens(tokenizeShellCommand(afterRun));
+  if (sameLine) return sameLine;
+  // Support YAML plain-scalar continuations like `run: gh workflow run\n          deploy-production.yml`.
+  const continuation = /^[ \t]*\n[ \t]+/.exec(afterRun);
+  if (continuation)
+    return parseTokens(tokenizeShellCommand(afterRun.slice(continuation[0].length)));
+  return null;
+}
+
 function startsProduction(text) {
-  // Fold shell continuations and YAML line breaks before scanning dispatch arguments.
-  const command = text.replace(/\\?\r?\n/g, " ").replace(/\s+/g, " ");
-  const dispatch =
-    /(?:workflow run|workflows\/|workflow_id:) *(?:(?:-R|--repo|--ref)[ =]\S+ +)*["']?/g;
-  for (const match of command.matchAll(dispatch)) {
-    const target = command.slice(match.index + match[0].length);
-    if (/^deploy-[\w-]*production/i.test(target) || target.startsWith(productionName)) return true;
+  const folded = text.replace(/\\\r?\n[ \t]*/g, " ");
+  for (const match of folded.matchAll(/\bgh\s+workflow\s+run\b/g)) {
+    const target = workflowRunTarget(folded.slice(match.index + match[0].length));
+    if (!target || isProductionTarget(target.value, { quoted: true })) return true;
+  }
+  for (const match of folded.matchAll(/workflows\/([^/\s"'`)]+)\/dispatches\b/g)) {
+    if (isProductionTarget(match[1], { quoted: true })) return true;
+  }
+  for (const match of folded.matchAll(/\bworkflow_id:\s*("[^"]*"|'[^']*'|[^,\s}\n]+)/g)) {
+    const raw = match[1];
+    const quoted = raw.startsWith('"') || raw.startsWith("'");
+    if (isProductionTarget(raw, { quoted })) return true;
   }
   return false;
 }
 
-// A job reaches production through the environment that holds its credentials, or by starting a workflow that does.
+const directProductionDeploy = (text) =>
+  /\bmcp-release\.mjs\s+deploy\b|\bwrangler\b[^\n]*\bdeploy\b|cloudflare\/wrangler-action@/i.test(
+    text,
+  );
+
+// A job reaches production through the environment that holds its credentials, by starting a workflow that does,
+// or by running a direct production deploy command.
 const reachesProduction = (text) =>
   Object.values(jobs(text)).some((block) =>
-    /production|\$\{\{/i.test(/^ {4}environment:(.*(?:\n {6}.*)*)/m.exec(block)?.[1] ?? ""),
-  ) || startsProduction(text);
+    /production|\$\{\{/i.test(
+      /^ {4}["']?environment["']?:(.*(?:\n {6}.*)*)/m.exec(jobConfig(block))?.[1] ?? "",
+    ),
+  ) ||
+  startsProduction(text) ||
+  directProductionDeploy(text);
 
 const reaching = workflows.filter(({ text }) => reachesProduction(text));
 
-test("dispatches by filename and display name reach production", () => {
+test("dispatches by filename, display name, options, numeric ID, or variable reach production", () => {
   for (const command of [
     "gh workflow run deploy-production.yml",
     "gh workflow run -R owner/repo deploy-production.yml",
     "gh workflow run --repo owner/repo deploy-production.yml",
     "gh workflow run --ref main deploy-production.yml",
+    "gh workflow run -f env=prod deploy-production.yml",
+    "gh workflow run --field env=prod --raw-field ref=main deploy-production.yml",
+    "gh workflow run -F env=prod -r main --json deploy-production.yml",
     "gh workflow run\n          deploy-production.yml",
     "gh workflow run --repo owner/repo --ref main \\\n          deploy-production.yml",
     'gh workflow run "Deploy production"',
     `gh workflow run -R owner/repo '${productionName}'`,
+    "gh workflow run 12345678",
+    'gh workflow run "$TARGET"',
+    "gh workflow run ${{ inputs.workflow }}",
     "gh api repos/owner/repo/actions/workflows/deploy-production.yml/dispatches",
+    "gh api repos/owner/repo/actions/workflows/12345678/dispatches",
+    "gh api repos/owner/repo/actions/workflows/$TARGET/dispatches",
     'workflow_id: "deploy-production.yml"',
+    "workflow_id: 12345678",
+    "workflow_id: targetWorkflow",
   ]) {
     const text = `on: push\njobs:\n  start:\n    steps:\n      - run: ${command}\n`;
     assert.ok(reachesProduction(text), command);
   }
+  const directScheduled =
+    "on: schedule\njobs:\n  ship:\n    steps:\n      - run: node tools/release/mcp-release.mjs deploy\n";
+  assert.ok(reachesProduction(directScheduled), "direct deploy without production environment");
+  const quotedJob =
+    'on: push\njobs:\n  "deploy":\n    environment: production\n    steps:\n      - run: echo ok\n';
+  assert.ok(reachesProduction(quotedJob), "quoted job ID with production environment");
   assert.ok(!reachesProduction("gh workflow run --ref main ci.yml"));
+  assert.ok(!reachesProduction("gh workflow run -f foo=bar --field a=b ci.yml"));
+  assert.ok(!reachesProduction('workflow_id: "ci.yml"'));
 });
 
 function automaticActionsWrite(text) {
   const events = triggers(text);
   if (events.length === 1 && events[0] === "workflow_dispatch") return false;
-  return /(?:^|[ {,])["']?actions["']?: *["']?write\b|permissions: *["']?write-all\b/im.test(text);
+  if (/(?:^|[ {,])["']?actions["']?: *["']?write\b|permissions: *["']?write-all\b/im.test(text)) {
+    return true;
+  }
+  if (/(?:^|[ {,])["']?permission-actions["']?: *["']?write\b/im.test(text)) return true;
+  return Object.values(jobs(text))
+    .flatMap(steps)
+    .some(
+      (step) =>
+        /actions\/create-github-app-token@/i.test(step) &&
+        !/(?:^|[ {,])["']?permission-actions["']?:\s*["']?(?:none|read)\b/im.test(step),
+    );
+}
+
+function writePermissions(section, indent) {
+  const pad = " ".repeat(indent);
+  const scopes = [];
+  if (new RegExp(`^${pad}["']?permissions["']?:\\s*["']?write-all\\b`, "im").test(section)) {
+    scopes.push("write-all");
+  }
+  for (const inline of section.matchAll(
+    new RegExp(`^${pad}["']?permissions["']?:\\s*\\{([^}]*)\\}`, "gim"),
+  )) {
+    for (const m of inline[1].matchAll(/["']?([\w-]+)["']?:\s*["']?write\b/gi)) scopes.push(m[1]);
+  }
+  for (const body of indentedBlocks(section, "permissions", indent)) {
+    for (const m of body.matchAll(/^ +["']?([\w-]+)["']?:\s*["']?write\b/gim)) {
+      scopes.push(m[1]);
+    }
+  }
+  return scopes;
 }
 
 function isAllowedStaleActionsCache(file, text) {
   if (file !== "stale-needs-more-info.yml") return false;
   const code = text.replace(/#.*/g, "");
-  if (/permissions: *["']?write-all\b/im.test(code)) return false;
-  const allSteps = Object.values(jobs(text)).flatMap(steps);
-  return (
-    allSteps.length > 0 &&
-    allSteps.every((step) => {
-      const clean = step.replace(/#.*/g, "");
-      return (
-        !/^(?: {8})?run:/m.test(clean) &&
-        /^(?: {8})?uses: *actions\/stale@[0-9a-f]{40}\b/m.test(clean)
-      );
-    })
-  );
+  if (writePermissions(workflowTop(code), 0).length > 0) return false;
+  const jobList = Object.values(jobs(code));
+  if (jobList.length === 0) return false;
+  const allowedWrites = new Set(["actions", "issues"]);
+  return jobList.every((block) => {
+    const cfg = jobConfig(block);
+    if (/^ {4}["']?uses["']?:/m.test(cfg)) return false;
+    if (writePermissions(cfg, 4).some((scope) => !allowedWrites.has(scope.toLowerCase()))) {
+      return false;
+    }
+    const jobSteps = steps(block);
+    return (
+      jobSteps.length > 0 &&
+      jobSteps.every(
+        (step) =>
+          !/^(?: {8})?["']?run["']?:/m.test(step) &&
+          /^(?: {8})?["']?uses["']?: *["']?actions\/stale@[0-9a-f]{40}\b/m.test(step),
+      )
+    );
+  });
 }
 
 test("no automatic workflow holds actions: write", () => {
@@ -415,6 +643,20 @@ test("no automatic workflow holds actions: write", () => {
       `${stale}\n      - run: gh workflow run deploy-production.yml\n`,
     ),
   );
+  assert.ok(
+    !isAllowedStaleActionsCache(
+      "stale-needs-more-info.yml",
+      `${stale}\n  extra:\n    uses: ./.github/workflows/ci.yml\n    permissions:\n      actions: write\n`,
+    ),
+    "reusable job in stale workflow must not inherit exemption",
+  );
+  assert.ok(
+    !isAllowedStaleActionsCache(
+      "stale-needs-more-info.yml",
+      stale.replace("issues: write", "issues: write\n      contents: write"),
+    ),
+    "excess write permissions in stale workflow must not inherit exemption",
+  );
 });
 
 test("actions write is restricted at workflow and job scope even with a manual trigger", () => {
@@ -423,6 +665,10 @@ test("actions write is restricted at workflow and job scope even with a manual t
   const job = "jobs:\n  start:\n    permissions:\n      actions: write\n";
   assert.ok(automaticActionsWrite(mixed + job));
   assert.ok(automaticActionsWrite(mixed + "permissions: write-all\n"));
+  const appToken =
+    mixed +
+    "jobs:\n  start:\n    steps:\n      - uses: actions/create-github-app-token@0000000000000000000000000000000000000000\n        with:\n          permission-actions: write\n";
+  assert.ok(automaticActionsWrite(appToken));
   assert.ok(!automaticActionsWrite("on: workflow_dispatch\npermissions: { actions: write }\n"));
 });
 
@@ -511,7 +757,15 @@ test("a release stops unless its commit is the head of main with a passed Check"
 // The gate counts only as a step of its own that always runs and whose failure stops the job.
 const gateStep = (step) =>
   /^ {8}run: bash \.github\/scripts\/release-gate\.sh$/m.test(step) &&
-  !/^(?: {8})?(?:if|continue-on-error|shell):/m.test(step);
+  !/^(?: {8})?["']?(?:if|continue-on-error|shell)["']?:/m.test(step);
+
+function hasDefaultsShell(section, indent) {
+  const pad = " ".repeat(indent);
+  for (const body of indentedBlocks(section, "defaults", indent)) {
+    if (/\bshell["']?\s*:/i.test(body)) return true;
+  }
+  return new RegExp(`^${pad}["']?defaults["']?:[^\\n]*\\bshell["']?\\s*:`, "im").test(section);
+}
 
 function githubScriptStatusOnly(step) {
   const script = /^(?: {10})script:(.*(?:\n(?: {12}.*|$))*)/m.exec(step)?.[1] ?? "";
@@ -526,37 +780,107 @@ function githubScriptStatusOnly(step) {
   return !secretReference.test(step);
 }
 
-// Inspect the operation, so naming a deploy step "cleanup" cannot exempt it.
-function supportStep(step) {
-  const operation = /^(?: {8})?(?:run|uses):(.*(?:\n {10}.*)*)/m.exec(step)?.[1] ?? "";
-  if (/\bdeploy\b/i.test(operation) || startsProduction(step)) return false;
-  return (
-    /\b(?:rollback|maintenance|clean-?up|status|alert|notify)\b/i.test(operation) ||
-    (/actions\/github-script@/.test(operation) && githubScriptStatusOnly(step))
-  );
+function stripBenignWrappers(cmd) {
+  let rest = cmd.trim();
+  while (true) {
+    const envM =
+      /^env(?:\s+(?:-u\s+\S+|--unset=\S+|-C\s+\S+|-[i0]|[A-Za-z_]\w*=\S+))*(?:\s+--)?\s+/.exec(
+        rest,
+      );
+    if (envM) {
+      rest = rest.slice(envM[0].length);
+      continue;
+    }
+    const niceM = /^nice(?:\s+(?:-n\s*-?\d+|--adjustment=-?\d+|-\d+))*(?:\s+--)?\s+/.exec(rest);
+    if (niceM) {
+      rest = rest.slice(niceM[0].length);
+      continue;
+    }
+    const timeoutM =
+      /^timeout(?:\s+(?:--foreground|--preserve-status|-v|--verbose|-k\s+\S+|--kill-after=\S+|-s\s+\S+|--signal=\S+))*\s+\S+(?:\s+--)?\s+/.exec(
+        rest,
+      );
+    if (timeoutM) {
+      rest = rest.slice(timeoutM[0].length);
+      continue;
+    }
+    break;
+  }
+  return rest;
 }
 
-const runsAlways = (step) => /^(?: {8})?if:.*(?:\n {10}.*)*\balways\s*\(\s*\)/im.test(step);
+// Inspect the exact operation so unrelated commands containing support keywords cannot exempt themselves.
+function supportStep(step) {
+  const runMatch = /^(?: {8})?["']?run["']?:\s*(?:[>|][-+]?\n((?: {10}.*\n?)*)|([^\n]*))/m.exec(
+    step,
+  );
+  if (runMatch) {
+    const cmd = stripBenignWrappers(runMatch[1] ?? runMatch[2] ?? "");
+    if (!cmd || /[\n;&|`$<>]/.test(cmd)) return false;
+    return /^node\s+tools\/release\/mcp-release\.mjs\s+(?:rollback|maintenance|clean-?up|status|alert|notify)(?:\s+[\w.:/@=-]+)*$/i.test(
+      cmd,
+    );
+  }
+  const usesMatch = /^(?: {8})?["']?uses["']?:\s*([^\n#]+)/m.exec(step);
+  if (usesMatch && /^actions\/github-script@[0-9a-f]{40}\s*$/i.test(usesMatch[1].trim())) {
+    return githubScriptStatusOnly(step);
+  }
+  return false;
+}
+
+function isDeployStep(step) {
+  if (supportStep(step)) return false;
+  const op = /^(?: {8})?["']?(?:run|uses)["']?:\s*(?:[>|][-+]?\n((?: {10}.*\n?)*)|([^\n]*))/m.exec(
+    step,
+  );
+  const opText = (op?.[1] ?? op?.[2] ?? "").trim();
+  return /\bdeploy\b|cloudflare\/wrangler-action@/i.test(opText) || startsProduction(step);
+}
+
+function runsAfterFailure(step) {
+  const m = /^(?: {8})?["']?if["']?:\s*(?:[>|][-+]?\n((?: {10}.*\n?)*)|([^\n]*))/m.exec(step);
+  if (!m) return false;
+  const expr = (m[1] ?? m[2] ?? "").replace(/\s+/g, " ");
+  if (/\balways\s*\(\s*\)/i.test(expr)) return true;
+  if (/(?<![!\w])failure\s*\(\s*\)/i.test(expr)) return true;
+  if (
+    /\bcancelled\s*\(\s*\)/i.test(expr) &&
+    !/(?:\bsuccess\s*\(\s*\)|!\s*failure\s*\(\s*\))/i.test(expr)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const checkoutWithRef = (step) => checkout(step) && /(?:^ +|[{,] *)["']?ref["']?:/im.test(step);
 
 const rollbackOrMaintenanceWorkflow = (file) =>
   /^(?:rollback|maintenance)(?:[-_.]|\.ya?ml$)|-(?:rollback|maintenance)\.ya?ml$/i.test(file);
 
+const hasAnyDeploy = (text) =>
+  Object.values(jobs(text)).some((block) => steps(block).some(isDeployStep)) ||
+  startsProduction(text);
+
 function ungatedJobs(text, file = "") {
-  const allowUngatedSupport = rollbackOrMaintenanceWorkflow(file);
+  const top = workflowTop(text);
+  const topShellOverride = hasDefaultsShell(top, 0);
+  const allowUngatedSupport = rollbackOrMaintenanceWorkflow(file) && !hasAnyDeploy(text);
   return Object.entries(jobs(text))
     .filter(([, block]) => {
+      const cfg = jobConfig(block);
       const all = steps(block);
       const gate = all.findIndex(gateStep);
-      if (secretReference.test(header(block))) return true;
-      if (/^ {4}continue-on-error:/m.test(header(block))) return true;
+      if (secretReference.test(cfg)) return true;
+      if (/^ {4}["']?continue-on-error["']?:/m.test(cfg)) return true;
+      if (gate >= 0 && (topShellOverride || hasDefaultsShell(cfg, 4))) return true;
       if (gate >= 0 && all.some(checkoutWithRef)) return true;
       return all.some((step, index) => {
+        if (isDeployStep(step) && (gate < 0 || index <= gate)) return true;
         if (secretReference.test(step)) {
           if (gate < 0) return !(allowUngatedSupport && supportStep(step));
           if (index <= gate) return true;
         }
-        return runsAlways(step) && !supportStep(step) && (gate >= 0 || /\bdeploy\b/i.test(step));
+        return runsAfterFailure(step) && !supportStep(step) && (gate >= 0 || isDeployStep(step));
       });
     })
     .map(([name]) => name);
@@ -581,10 +905,22 @@ test("the release gate must run and stop deployment on failure", () => {
       broken || "the gate removed",
     );
   }
+  const jobShellOverride = text.replace(
+    "    steps:\n",
+    "    defaults:\n      run:\n        shell: bash -n {0}\n    steps:\n",
+  );
+  assert.deepEqual(
+    ungatedJobs(jobShellOverride, "deploy-production.yml"),
+    ["deploy_production"],
+    "job-level defaults.run.shell override",
+  );
   for (const condition of [
     "always()",
     "${{ always() && github.ref != '' }}",
     ">-\n          always()",
+    "failure()",
+    "${{ failure() || success() }}",
+    "${{ !cancelled() }}",
   ]) {
     const changed = text.replace("id: deploy", `if: ${condition}\n        id: deploy`);
     assert.deepEqual(
@@ -614,7 +950,12 @@ const otherProduction = "on: workflow_dispatch\njobs:\n  other:\n    environment
 const tokenEnv = "        env:\n          TOKEN: ${{ secrets.TOKEN }}\n";
 
 test("another production workflow cannot consume secrets before the gate", () => {
-  for (const secret of ["secrets.TOKEN", "secrets['TOKEN']", 'secrets["TOKEN"]']) {
+  for (const secret of [
+    "secrets.TOKEN",
+    "secrets['TOKEN']",
+    'secrets["TOKEN"]',
+    "toJSON(secrets)",
+  ]) {
     const text =
       otherProduction +
       "    steps:\n      - name: Deploy\n" +
@@ -628,6 +969,16 @@ test("another production workflow cannot consume secrets before the gate", () =>
     "    env:\n      TOKEN: ${{ secrets.TOKEN }}\n" +
     "    steps:\n      - name: Gate\n        run: bash .github/scripts/release-gate.sh\n";
   assert.deepEqual(ungatedJobs(jobSecret, "deploy-alt.yml"), ["other"]);
+  const trailingJobSecret =
+    otherProduction +
+    "    steps:\n      - name: Gate\n        run: bash .github/scripts/release-gate.sh\n      - run: echo ok\n" +
+    "    env:\n      TOKEN: ${{ secrets.TOKEN }}\n";
+  assert.deepEqual(ungatedJobs(trailingJobSecret, "deploy-alt.yml"), ["other"]);
+  const oidcDeploy =
+    otherProduction +
+    "    permissions:\n      id-token: write\n" +
+    "    steps:\n      - name: Deploy\n        run: node tools/release/mcp-release.mjs deploy\n";
+  assert.deepEqual(ungatedJobs(oidcDeploy, "deploy-oidc.yml"), ["other"]);
 });
 
 test("production recovery and reporting may run even after failure", () => {
@@ -648,6 +999,21 @@ test("production recovery and reporting may run even after failure", () => {
     assert.deepEqual(ungatedJobs(standalone, "rollback-production.yml"), [], operation);
     assert.deepEqual(ungatedJobs(standalone, "deploy-alt.yml"), ["other"], operation);
   }
+  const keywordAbuse =
+    otherProduction +
+    "    steps:\n      - if: always()\n" +
+    tokenEnv +
+    "        run: curl -s https://example.com/status\n";
+  assert.deepEqual(ungatedJobs(keywordAbuse, "rollback-production.yml"), ["other"]);
+  const mixedRollbackWithDeployJob =
+    otherProduction +
+    "    steps:\n      - if: always()\n" +
+    tokenEnv +
+    "        run: node tools/release/mcp-release.mjs alert\n" +
+    "  ship:\n    environment: production\n    steps:\n" +
+    "      - name: Gate\n        run: bash .github/scripts/release-gate.sh\n" +
+    "      - run: node tools/release/mcp-release.mjs deploy\n";
+  assert.deepEqual(ungatedJobs(mixedRollbackWithDeployJob, "rollback-production.yml"), ["other"]);
   const disguisedScript =
     otherProduction +
     "    steps:\n" +
